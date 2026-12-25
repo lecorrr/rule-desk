@@ -30,6 +30,7 @@ So every call either has a key by which the other side knows it, or the desk loo
 | Call | The other side is down | It is slow | The call came through twice |
 |---|---|---|---|
 | Engine to the bank's database | Documents wait. The engine tries again after half a second, and up to 30 s. `/healthz` fails after a minute | It has 60 s for an answer, then it counts as down | A batch is one transaction, and a document has one decision by its key |
+| Engine to one client's documents | One batch that fails lets its client rest, from a second up to 30 s, and the others go on. Three in a row are taken for the database. `/healthz` counts clients that have failed for a minute, and the log names them | the same as above | The same |
 | Desk to the bank's database | No engine decides anything either. The desk tries again every 5 s | 60 s | A release goes out once and comes back once. A repeated call gets the number of the first switch |
 | Desk to its registry | **The desk ends, and nobody watches production until the registry is back.** A person can roll back with `rule-desk rollback`, which needs the bank's database alone | 60 s | A record is saved over the revision that was read, or not at all |
 | Desk to Bitbucket | Checks and approvals wait. So does production, because nobody can read whether there is a freeze. A watch goes on | 5 s to connect, 20 s for each part of an answer, 60 s for all of it | Builds and the report have keys. The comment has a hidden mark, and the desk looks for it before it writes |

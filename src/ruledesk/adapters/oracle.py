@@ -8,6 +8,7 @@ queries read moments with SYS_EXTRACT_UTC.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -19,7 +20,8 @@ import oracledb
 oracledb.defaults.fetch_lobs = False  # content comes as text, not as a locator to read later
 
 # What the database says when somebody else was faster, and trying again is the answer.
-_BUSY = frozenset({1, 54, 60, 8177, 30006})  # unique key, NOWAIT, deadlock, serialize, WAIT ran out
+_BUSY = frozenset({54, 60, 8177, 30006})  # NOWAIT, deadlock, serialize, WAIT ran out
+_BROKEN_KEY = re.compile(r"ORA-00001:[^(]*\((?:\w+\.)?(\w+)\)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,13 @@ class Database:
 def is_busy(error: oracledb.Error) -> bool:
     """Somebody else was faster. The same work can be tried again."""
     return code_of(error) in _BUSY
+
+
+def broken_key(error: oracledb.Error) -> str | None:
+    """The unique key that a row would have broken. Whether that is a race or a mistake depends on
+    the key: a row of somebody who was faster, or one that will be in the way forever."""
+    found = _BROKEN_KEY.search(str(error))
+    return found.group(1).upper() if found else None
 
 
 def code_of(error: oracledb.Error) -> int:

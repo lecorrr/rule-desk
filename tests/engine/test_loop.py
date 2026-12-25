@@ -16,18 +16,26 @@ from ruledesk.engine.loop import Engine
 from ruledesk.engine.store import Claim, EngineStore
 
 
+def _database_error(code: int, message: str) -> oracledb.DatabaseError:
+    class Said(SimpleNamespace):
+        def __str__(self) -> str:
+            return f"ORA-{code:05}: {message}"
+
+    return oracledb.DatabaseError(Said(code=code))
+
+
 class _Failing(EngineStore):
-    def __init__(self, code: int) -> None:
-        self._code = code
+    def __init__(self, code: int, message: str = "no") -> None:
+        self._code, self._message = code, message
 
     @contextmanager
     def work(self, client_code: str, limit: int) -> Iterator[Claim | None]:
         if self._code:
-            raise oracledb.DatabaseError(SimpleNamespace(code=self._code, message="no"))
+            raise _database_error(self._code, self._message)
         yield None
 
 
-@pytest.mark.parametrize("code", [1, 54, 60, 8177, 30006])
+@pytest.mark.parametrize("code", [54, 60, 8177, 30006])
 def test_a_client_that_another_engine_has_waits(code: int) -> None:
     assert Engine(_Failing(code), 200).decide_for("11111111") == 0
 
@@ -36,6 +44,94 @@ def test_a_client_that_another_engine_has_waits(code: int) -> None:
 def test_any_other_error_is_not_swallowed(code: int) -> None:
     with pytest.raises(oracledb.DatabaseError):
         Engine(_Failing(code), 200).decide_for("11111111")
+
+
+def test_a_payee_that_somebody_else_has_just_paid_is_a_race() -> None:
+    store = _Failing(1, "unique constraint (BANK.KNOWN_PAYEES_PK) violated on table X")
+    assert Engine(store, 200).decide_for("11111111") == 0
+
+
+@pytest.mark.parametrize("key", ["DECISIONS_PK", "DECISIONS_ONE_AT_A_TIME"])
+def test_any_other_broken_key_is_no_race(key: str) -> None:
+    """It will be in the way the next time too, and the time after that."""
+    store = _Failing(1, f"unique constraint (BANK.{key}) violated")
+    with pytest.raises(oracledb.DatabaseError):
+        Engine(store, 200).decide_for("11111111")
+
+
+class _Several(EngineStore):
+    """Clients that wait, of whom some cannot be decided."""
+
+    def __init__(self, waiting: str, broken: str) -> None:
+        self.waiting, self.broken = waiting, set(broken)
+        self.asked: list[str] = []
+
+    def clients_waiting(self, limit: int) -> list[str]:
+        return [*self.waiting][:limit]
+
+    @contextmanager
+    def work(self, client_code: str, limit: int) -> Iterator[Claim | None]:
+        self.asked.append(client_code)
+        if client_code in self.broken:
+            raise RuntimeError(f"a document of {client_code} changed")
+        yield None
+
+    def asked_now(self, engine: Engine) -> str:
+        self.asked.clear()
+        engine.run_once()
+        return "".join(sorted(self.asked))
+
+
+def test_a_client_that_fails_rests_and_the_others_go_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1_000.0
+    monkeypatch.setattr("ruledesk.engine.loop.monotonic", lambda: now)
+    store = _Several("abcde", broken="c")
+    engine = Engine(store)
+    assert store.asked_now(engine) == "abcde"
+    assert store.asked_now(engine) == "abde", "c has one second"
+    now += 1
+    assert store.asked_now(engine) == "abcde"
+    now += 1
+    assert store.asked_now(engine) == "abde", "and then two"
+
+
+def test_a_client_that_fails_makes_the_engine_unwell(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1_000.0
+    monkeypatch.setattr("ruledesk.engine.loop.monotonic", lambda: now)
+    store = _Several("abcde", broken="ce")
+    engine = Engine(store)
+    for _ in range(5):
+        engine.run_once()
+        now += 15
+    store.broken.remove("e")
+    now += 30
+    engine.run_once()
+    assert engine.problems() == ["clients that get no decisions: 1, the first for 105 s"]
+    store.waiting = "abde"
+    engine.run_once()
+    assert engine.problems() == [], "somebody has put it right"
+
+
+def test_rests_do_not_grow_forever(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1_000.0
+    monkeypatch.setattr("ruledesk.engine.loop.monotonic", lambda: now)
+    store = _Several("a", broken="a")
+    engine = Engine(store)
+    times = []
+    while now < 1_200:
+        if store.asked_now(engine):
+            times.append(now - 1_000)
+        now += 1
+    assert times == [0, 1, 3, 7, 15, 31, 61, 91, 121, 151, 181]
+
+
+def test_many_failures_in_a_row_are_not_about_the_clients() -> None:
+    """Going on would only ask a database that is in trouble two hundred times more."""
+    store = _Several("abcdefgh", broken="abcdefgh")
+    engine = Engine(store)
+    with pytest.raises(RuntimeError):
+        engine.run_once()
+    assert len(store.asked) == 3
 
 
 @pytest.mark.parametrize("trouble", ["the database is gone", "the rules are locked"])

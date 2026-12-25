@@ -11,7 +11,7 @@ from typing import Any
 import oracledb
 from pydantic import TypeAdapter
 
-from ruledesk.adapters.oracle import Database, is_busy
+from ruledesk.adapters.oracle import Database, broken_key
 from ruledesk.core.change import Change, Check, DeliveryState, Stage, Target
 from ruledesk.core.model import RuleSet, digest_of, read_content
 from ruledesk.core.text import Blocks
@@ -80,7 +80,7 @@ class OracleRegistry:
                     text=comment,
                 )
         except oracledb.IntegrityError as error:
-            if change.revision == 0 and is_busy(error):
+            if change.revision == 0 and broken_key(error) is not None:
                 raise StaleChangeError(f"pull request {change.pull_request} is known") from error
             raise
         return change.model_copy(update={"revision": change.revision + 1})

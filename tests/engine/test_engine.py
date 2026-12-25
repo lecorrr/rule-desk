@@ -16,8 +16,8 @@ from samples import iban, rule, rule_set
 from ruledesk.core.deciding import Decider
 from ruledesk.core.model import KYIV, Action, RuleSet
 from ruledesk.core.replay import Comparison, compare
-from ruledesk.engine.batch import decide
-from ruledesk.engine.store import EngineStore, NoRulesError
+from ruledesk.engine.batch import Outcome, decide
+from ruledesk.engine.store import Claim, EngineStore, NoRulesError
 
 DAILY = rule_set(rule("daily", today={"total_at_most": "1 000.00"}))
 CAREFUL = rule_set(rule("small", amount={"at_most": "100.00"}))
@@ -296,3 +296,47 @@ def test_an_engine_survives_what_it_did_not_expect(
     with running(bank, engines=1, batch=10):
         wait_until_decided(bank)
     assert replayed(bank).documents.count == 1
+
+
+def test_a_client_that_cannot_be_decided_holds_nobody_up(
+    bank: Bank, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Somebody has set a document back by hand that has its decision already."""
+    bank.start(DAILY)
+    environment, engine = bank.environment, bank.engine()
+    (first,) = bank.send([recent(environment, amount=100)])
+    assert engine.run_once() == 1
+    with bank.admin.transaction() as cursor:
+        cursor.execute("UPDATE documents SET status = 'waiting' WHERE id = :id", id=first)
+    others = [f"2222222{number}" for number in range(8)]
+    bank.send([recent(environment, amount=100, client_code=code) for code in others])
+    assert engine.run_once() == 8
+    (record,) = [record for record in caplog.records if record.levelname == "ERROR"]
+    assert record.message == "client 11111111: failed, next try in 1 s"
+    assert record.exc_info
+    assert "DECISIONS_PK" in str(record.exc_info[1])
+
+
+def test_a_payee_that_was_paid_at_the_same_moment_is_no_failure(
+    bank: Bank, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The bank's own people post a payment to the same payee while the engine decides."""
+    bank.start(DAILY)
+    bank.send([recent(bank.environment, amount=100)])
+    engine, healthy = bank.engine(), Claim.finish
+
+    def finish_too_late(claim: Claim, outcome: Outcome) -> None:
+        with bank.admin.transaction() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO known_payees (client_code, payee_iban, first_posted_at)
+                SELECT client_code, payee_iban, SYSTIMESTAMP FROM documents
+                """
+            )
+        healthy(claim, outcome)
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Claim, "finish", finish_too_late)
+        assert engine.run_once() == 0
+    assert engine.run_once() == 1
+    assert not [record for record in caplog.records if record.levelname == "ERROR"]
