@@ -18,6 +18,9 @@ dependencies = [
     "uvicorn>=0.58",
 ]
 
+[project.scripts]
+rule-desk = "ruledesk.cli:main"
+
 [build-system]
 requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
@@ -84,6 +87,9 @@ timeout = 60
 [tool.coverage.run]
 branch = true
 parallel = true
+# Some tests start the real programs and stop them with SIGTERM.
+patch = ["subprocess"]
+sigterm = true
 source = ["ruledesk"]
 
 [tool.coverage.report]
@@ -102,6 +108,9 @@ name = "Each layer uses only those below it"
 type = "layers"
 layers = [
     "lab",
+    "ruledesk.cli",
+    "ruledesk.settings",
+    "ruledesk.desk",
     "ruledesk.adapters",
     "ruledesk.core",
     "ruledesk.errors",
@@ -117,3 +126,9 @@ forbidden_modules = [
     "logging", "os", "pathlib", "random", "socket", "subprocess", "threading", "time", "urllib",
 ]
 allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "The desk reaches the outside through its ports only"
+type = "forbidden"
+source_modules = ["ruledesk.desk"]
+forbidden_modules = ["ruledesk.adapters", "httpx", "oracledb"]
