@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import multiprocessing
+import random
 from collections.abc import Callable, Sequence
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass
@@ -11,11 +12,13 @@ from datetime import datetime, timedelta
 import pytest
 from bank import Bank
 from changes import LONG_RULES, NEW, OLD
-from samples import document, rule, rule_set
+from in_memory import Clock, InMemoryBank
+from samples import document, iban, rule, rule_set, tax_ids
 
 from ruledesk.adapters.replaying import ReplayingEnvironment
 from ruledesk.core.change import Rollout
 from ruledesk.core.model import KYIV, Document, RuleSet
+from ruledesk.core.replay import Comparison
 from ruledesk.ports import Environment, Replay, Span, SwitchRejectedError
 
 
@@ -30,6 +33,16 @@ class Place:
 
     def ago(self, **span: float) -> datetime:
         return self.environment.now() - timedelta(**span)
+
+
+def in_memory(now: datetime) -> Place:
+    bank = InMemoryBank(Clock(now))
+    return Place(
+        environment=bank,
+        start=lambda rules: bank.start(rules, "for a test"),
+        send=lambda documents: bank.send(*documents),
+        decide=bank.decide_all,
+    )
 
 
 def on_oracle(bank: Bank, replaying: ReplayingEnvironment) -> Place:
@@ -47,9 +60,11 @@ def on_oracle(bank: Bank, replaying: ReplayingEnvironment) -> Place:
     )
 
 
-@pytest.fixture
-def place(bank: Bank, replaying: ReplayingEnvironment) -> Place:
-    return on_oracle(bank, replaying)
+@pytest.fixture(params=["memory", "oracle"])
+def place(request: pytest.FixtureRequest) -> Place:
+    if request.param == "memory":
+        return in_memory(datetime.now(KYIV))
+    return on_oracle(request.getfixturevalue("bank"), request.getfixturevalue("replaying"))
 
 
 # --- rules
@@ -164,6 +179,17 @@ def test_a_replay_can_look_at_one_switch(place: Place) -> None:
 # --- both at once
 
 
+_RULES = rule_set(
+    rule("staff", client={"in_list": "clients"}, today={"total_at_most": "9 000.00"}),
+    rule("again", "review", repeated={"within_hours": 24}),
+    rule("new", payee={"newer_than_days": 30}, today={"count_at_most": 4}, channel=["web"]),
+    rule("rent", purpose={"contains_any": ["оренд"]}, amount={"at_most": "5 000.00"}),
+    rule("night", "reject", time={"outside": "07:00-22:00"}),
+    rule("small", amount={"at_most": "1 000.00"}),
+    lists={"clients": tax_ids("20000001", "20000002")},
+)
+
+
 def test_a_killed_replay_costs_one_replay(bank: Bank, replaying: ReplayingEnvironment) -> None:
     place = on_oracle(bank, replaying)
     place.start(OLD)
@@ -177,3 +203,56 @@ def test_a_killed_replay_costs_one_replay(bank: Bank, replaying: ReplayingEnviro
     with pytest.raises(BrokenProcessPool):
         replaying.replay(both_days)
     assert replaying.replay(both_days) == expected
+
+
+def _documents(dice: random.Random, now: datetime) -> list[Document]:
+    return [
+        document(
+            client_code=f"{20_000_000 + dice.randrange(8)}",
+            payee_iban=iban(dice.randrange(5)),
+            amount=dice.choice([30_000, 90_000, 100_000, 100_001, 450_000, 700_000]),
+            purpose=dice.choice(["Оплата оренди", "За послуги", "Аванс", "орєнда"]),
+            channel=dice.choice(["web", "file", "api"]),
+            submitted_at=now - timedelta(minutes=dice.randrange(3 * 24 * 60)),
+        )
+        for _ in range(400)
+    ]
+
+
+def _without_ids(found: Comparison) -> Comparison:
+    """Oracle numbers documents its own way."""
+    examples = sorted((replace_id(one) for one in found.examples), key=repr)
+    return found.model_copy(update={"examples": tuple(examples)})
+
+
+def replace_id(example: object) -> object:
+    return example.model_copy(update={"document_id": 0})  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_the_bank_in_memory_is_the_bank(
+    bank: Bank, replaying: ReplayingEnvironment, seed: int
+) -> None:
+    """The same documents give the same decisions and the same replays."""
+    oracle = on_oracle(bank, replaying)
+    now = oracle.environment.now()
+    memory = in_memory(now)
+    dice = random.Random(seed)  # noqa: S311 - not a secret
+    documents = sorted(_documents(dice, now), key=lambda one: one.submitted_at)
+    results = []
+    for place in (oracle, memory):
+        place.start(OLD)
+        place.send(documents[:150])
+        place.decide()
+        place.environment.roll_out(1, _RULES, OLD.digest, "for a test")
+        place.send(documents[150:])
+        place.decide()
+        days = ((now - timedelta(days=4)).date(), now.astimezone(KYIV).date())
+        everything = place.environment.replay(Replay(*days, before=OLD, after=_RULES))
+        since = place.environment.replay(Replay(*days, before=OLD, only_switch=2))
+        results.append((_without_ids(everything), _without_ids(since), place.environment.span(2)))
+    assert results[0] == results[1]
+    assert results[0][0].unproven == 0
+    assert results[0][0].documents.count == 400
+    assert results[0][1].documents.count == 250
+    assert len(results[0][0].shifts) > 5, "the rules hardly met the documents"
