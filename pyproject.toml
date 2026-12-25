@@ -110,6 +110,7 @@ layers = [
     "lab",
     "ruledesk.cli",
     "ruledesk.settings",
+    "ruledesk.serving | ruledesk.logs",
     "ruledesk.desk | ruledesk.engine",
     "ruledesk.adapters",
     "ruledesk.ports",
