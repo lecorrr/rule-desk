@@ -132,3 +132,12 @@ name = "The desk reaches the outside through its ports only"
 type = "forbidden"
 source_modules = ["ruledesk.desk"]
 forbidden_modules = ["ruledesk.adapters", "httpx", "oracledb"]
+
+[tool.mutmut]
+# What decides about money, and the tests that need nothing else. A text for people is no logic.
+source_paths = ["src/"]
+only_mutate = ["src/ruledesk/core/*"]
+mutate_only_covered_lines = true
+pytest_add_cli_args_test_selection = ["tests/core/"]
+also_copy = ["lab"]
+disable_mutation_types = ["string.wrap", "string.lower", "string.upper"]

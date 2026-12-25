@@ -8,7 +8,7 @@ unexport PYTHONPATH
 
 RUN := uv run --locked
 
-.PHONY: help format lint long test check audit
+.PHONY: help format lint long test check mutants audit
 
 help: ## List the targets
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-11s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -34,6 +34,14 @@ test: ## The tests, with the floor for coverage
 	$(RUN) coverage report
 
 check: lint long test ## Everything the pipeline runs on the code
+
+# The floor only goes up. `mutmut results` lists the survivors, and `mutmut show` one of them.
+mutants: ## Break the core in 2,300 ways. The tests have to notice 97 % of them: two minutes
+	uv run --locked --group mutants mutmut run
+	uv run --locked --group mutants mutmut export-cicd-stats
+	@$(RUN) python -c "import json; s = json.load(open('mutants/mutmut-cicd-stats.json')); \
+		n = s['killed'] / s['total']; print(f'{n:.1%} of {s[\"total\"]} mutants killed'); \
+		raise SystemExit(n < 0.97)"
 
 audit: ## Known holes in the dependencies
 	uv export --locked --no-dev --no-emit-project --quiet --output-file .requirements.audit
