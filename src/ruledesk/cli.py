@@ -13,7 +13,7 @@ import oracledb
 
 from ruledesk import __version__, logs, wiring
 from ruledesk.adapters.terminal import plain
-from ruledesk.core import answers
+from ruledesk.core import answers, messages
 from ruledesk.core.change import BEFORE_MERGE, UNDER_WAY
 from ruledesk.core.inspecting import inspect, is_ours
 from ruledesk.core.reading import Files
@@ -72,6 +72,14 @@ def _parser() -> argparse.ArgumentParser:
     why.add_argument("--test", action="store_true", help="документ тестового середовища")
     check = add("check", _check, "перевірити файли правил у теці, без мережі й баз")
     check.add_argument("folder", type=Path, metavar="тека")
+    rollback = add("rollback", _roll_back, "повернути правила, що діяли до останнього релізу")
+    rollback.add_argument(
+        "--why", required=True, metavar="причина", help="наприклад, номер інциденту"
+    )
+    rollback.add_argument("--yes", action="store_true", help="не перепитувати")
+    abort = add("abort", _abort, "зупинити злиту зміну, доки вона не в проді")
+    abort.add_argument("pull_request", type=int, metavar="пул-реквест")
+    abort.add_argument("--why", required=True, metavar="причина")
     add("bootstrap", _bootstrap, "ввести в дію перші правила там, де їх ще немає")
     return parser
 
@@ -176,6 +184,36 @@ def _files_in(folder: Path) -> Files:
 
 
 # --- what a person does
+
+
+def _roll_back(args: Namespace) -> int:
+    settings = load(ProductionSettings, allowed=SetupSettings)
+    with wiring.environment(settings.production.login) as production:
+        in_force = operating.release_to_roll_back(production)
+        since = messages.moment(in_force.since)
+        _print(f"У проді діє реліз №{in_force.release} з {since}: {in_force.reason}")
+        _print(f"До нього діяли правила {str(in_force.previous)[:12]}, їх і буде повернуто.")
+        if not args.yes and not _confirmed("Повернути? так / ні: "):
+            _print("Нічого не змінено.")
+            return 1
+        rollout = operating.roll_back(production, in_force, f"вручну: {args.why}")
+    _print(f"Повернуто {messages.moment(rollout.since)}.")
+    return 0
+
+
+def _confirmed(question: str) -> bool:
+    try:
+        return input(question).strip().casefold() == "так"
+    except EOFError:  # nobody is at a keyboard
+        return False
+
+
+def _abort(args: Namespace) -> int:
+    settings = load(DeskSettings, allowed=SetupSettings)
+    with wiring.registry(settings) as registry:
+        change = operating.abort(registry, settings.addresses, args.pull_request, args.why)
+    _print(f"№{change.pull_request}: {messages.status_line(change)}")
+    return 0
 
 
 def _bootstrap(_: Namespace) -> int:

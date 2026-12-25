@@ -6,6 +6,7 @@ change that goes through both is played by the lab.
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import signal
@@ -21,7 +22,7 @@ from typing import Any
 import httpx
 import pytest
 from bank import Bank, recent
-from changes import NEW, OLD, change
+from changes import CHECK, NEW, OLD, RELEASE, change
 from samples import iban, repository
 from world import ADMIN, AUTHOR, DESK, World, fake_world
 
@@ -31,6 +32,7 @@ from ruledesk.adapters.oracle import Login
 from ruledesk.adapters.registry import OracleRegistry
 from ruledesk.cli import main
 from ruledesk.core.change import Stage
+from ruledesk.core.model import RuleSet
 from ruledesk.desk.service import Desk
 from ruledesk.engine_program import main as engine_main
 
@@ -231,6 +233,25 @@ def test_status_shows_the_rules_in_force_and_the_changes_under_way(
     assert "RULE-7 Підняти ліміт" in output
 
 
+def test_status_says_what_to_do_about_rules_that_came_past_the_desk(
+    desk: pytest.MonkeyPatch,
+    bank: Bank,
+    registry: OracleRegistry,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def warns() -> bool:
+        assert main(["status"]) == 0
+        return "в обхід" in capsys.readouterr().out
+
+    assert not warns(), "there are no rules at all"
+    bank.start(OLD)
+    assert not warns()
+    bank.environment.roll_out(99, NEW, OLD.digest, "хтось уночі")
+    assert warns()
+    assert main(["rollback", "--why", "INC-4", "--yes"]) == 0
+    assert not warns()
+
+
 def test_why_explains_a_decision(
     desk: pytest.MonkeyPatch, bank: Bank, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -274,6 +295,68 @@ def test_the_rules_of_the_lab_are_in_order(capsys: pytest.CaptureFixture[str]) -
     assert capsys.readouterr().out == "Помилок немає.\n"
 
 
+# --- what a person does
+
+
+def release(bank: Bank, rules: RuleSet = NEW) -> None:
+    bank.start(OLD)
+    bank.environment.roll_out(12, rules, OLD.digest, "RULE-7 Підняти ліміт")
+
+
+@pytest.mark.parametrize(("answer", "code", "digest"), [("Так ", 0, OLD), ("", 1, NEW)])
+def test_rollback_asks_first(
+    desk: pytest.MonkeyPatch, bank: Bank, answer: str, code: int, digest: RuleSet
+) -> None:
+    release(bank)
+    desk.setattr("builtins.input", lambda _: answer)
+    assert main(["rollback", "--why", "INC-3"]) == code
+    in_force = bank.environment.in_force()
+    assert in_force is not None
+    assert in_force.digest == digest.digest
+
+
+def test_rollback_without_a_keyboard_changes_nothing(
+    desk: pytest.MonkeyPatch, bank: Bank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    release(bank)
+    desk.setattr("sys.stdin", io.StringIO())
+    assert main(["rollback", "--why", "INC-3"]) == 1
+    assert "Нічого не змінено" in capsys.readouterr().out
+    in_force = bank.environment.in_force()
+    assert in_force is not None
+    assert in_force.digest == NEW.digest
+
+
+def test_rollback_needs_the_bank_and_nothing_else(
+    desk: pytest.MonkeyPatch, bank: Bank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    release(bank)
+    for name in ("REGISTRY_DSN", "JIRA_URL", "BITBUCKET_TOKEN", "CONFLUENCE_SPACE"):
+        desk.delenv(f"RULE_DESK_{name}")
+    assert main(["rollback", "--why", "INC-3", "--yes"]) == 0
+    assert "реліз №12" in capsys.readouterr().out
+    in_force = bank.environment.in_force()
+    assert in_force is not None
+    assert (in_force.digest, in_force.reason) == (OLD.digest, "вручну: INC-3")
+    assert main(["rollback", "--why", "INC-3", "--yes"]) == 1
+    assert "реліз 12 уже повернуто: вручну: INC-3" in capsys.readouterr().err
+
+
+def test_a_merged_change_can_be_aborted(
+    desk: pytest.MonkeyPatch, registry: OracleRegistry, capsys: pytest.CaptureFixture[str]
+) -> None:
+    waiting = RELEASE.model_copy(update={"production": None})
+    registry.save(change(Stage.SCHEDULED, release=waiting, check=CHECK), "щось", None)
+    assert main(["abort", "7", "--why", "передумали"]) == 0
+    assert "зупинено вручну: передумали" in capsys.readouterr().out
+    found = registry.change(7)
+    assert found is not None
+    assert found.stage is Stage.ABORTED
+    assert main(["abort", "7", "--why", "ще раз"]) == 1
+    assert main(["abort", "8", "--why", "щось"]) == 1
+    assert "пул-реквесту №8 у журналі немає" in capsys.readouterr().err
+
+
 # --- when something is wrong
 
 
@@ -305,6 +388,16 @@ def test_wrong_settings_are_named_all_at_once(
     error = capsys.readouterr().err
     assert error.startswith("rule-desk: RULE_DESK_PRODUCTION: ")
     assert "RULE_DESK_JIRA: " in error
+
+
+def test_a_database_that_is_out_of_reach_is_no_bug(
+    desk: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    desk.setenv("RULE_DESK_PRODUCTION_DSN", "127.0.0.1:1/NOWHERE")
+    assert main(["rollback", "--why", "INC-3", "--yes"]) == 1
+    error = capsys.readouterr().err
+    assert error.startswith("rule-desk: ")
+    assert "Traceback" not in error
 
 
 def test_an_unexpected_error_keeps_its_traceback(
