@@ -68,7 +68,7 @@ max-positional-args = 5
 "tests/**" = ["S101", "S105", "S106", "S608", "PLR0913", "PLR0917", "FBT"]
 
 [tool.mypy]
-files = ["src", "tests"]
+files = ["src", "tests", "lab"]
 strict = true
 plugins = ["pydantic.mypy"]
 warn_unreachable = true
@@ -77,7 +77,7 @@ enable_error_code = ["ignore-without-code", "redundant-expr", "truthy-bool"]
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
 testpaths = ["tests"]
-pythonpath = ["tests"]
+pythonpath = [".", "tests"]
 filterwarnings = ["error"]
 timeout = 60
 
@@ -94,8 +94,17 @@ skip_covered = true
 
 # Who may use whom.
 [tool.importlinter]
-root_packages = ["ruledesk"]
+root_packages = ["ruledesk", "lab"]
 include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Each layer uses only those below it"
+type = "layers"
+layers = [
+    "lab",
+    "ruledesk.core",
+]
+containers = []
 
 [[tool.importlinter.contracts]]
 name = "The core does no input or output and asks no clock"
