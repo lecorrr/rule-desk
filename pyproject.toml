@@ -100,7 +100,7 @@ fail_under = 98
 show_missing = true
 skip_covered = true
 
-# Who may use whom.
+# The table "Modules" in ARCHITECTURE.md, as rules.
 [tool.importlinter]
 root_packages = ["ruledesk", "lab"]
 include_external_packages = true
