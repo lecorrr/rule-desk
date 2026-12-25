@@ -4,15 +4,18 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic_core import PydanticCustomError
-from samples import iban
+from samples import RULE_SETS, iban
 
 from ruledesk.core.model import (
+    RuleSet,
+    digest_of,
     hryvnias,
     is_iban,
     is_tax_id,
     money,
     parse_hours,
     parse_hryvnias,
+    read_content,
 )
 
 MOST = 10**15 - 1
@@ -96,3 +99,11 @@ def test_no_wrong_digit_of_an_iban_gets_through(place: int, by: int) -> None:
 )
 def test_the_code_of_a_company_or_a_person_is_recognised(text: str, is_one: bool) -> None:
     assert is_tax_id(text) is is_one
+
+
+@given(RULE_SETS)
+def test_stored_content_is_the_same_rule_set(rules: RuleSet) -> None:
+    assert digest_of(rules.content) == rules.digest
+    assert read_content(rules.content, rules.digest) == rules
+    with pytest.raises(ValueError, match="does not have that digest"):
+        read_content(f"{rules.content} ", rules.digest)
