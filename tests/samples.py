@@ -3,16 +3,42 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 from hypothesis import strategies as st
 
 from lab.bank import world as bank_world
-from ruledesk.core.model import RuleSet
+from ruledesk.core.deciding import Case
+from ruledesk.core.model import Conditions, Document, Facts, RuleSet
+
+NOON = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
+"""A Wednesday, noon in Kyiv."""
 
 
 def iban(number: int) -> str:
     return bank_world.iban(0, number)
+
+
+DOCUMENT = Document(
+    id=1,
+    client_code="11111111",
+    payee_iban=iban(1),
+    payee_tax_id="22222222",
+    amount=100_000,
+    purpose="Оплата за оренду приміщення, жовтень 2026",
+    channel="web",
+    submitted_at=NOON,
+)
+
+
+def document(**fields: Any) -> Document:
+    return replace(DOCUMENT, **fields)
+
+
+def case(facts: Facts | None = None, **fields: Any) -> Case:
+    return Case(document(**fields), facts or Facts())
 
 
 def rule(rule_id: str, action: str = "post", **when: Any) -> dict[str, Any]:
@@ -135,3 +161,12 @@ RULE_SETS = st.builds(
     ),
     _LISTS,
 )
+
+
+def condition_names() -> set[str]:
+    """Every condition that the rule language has, read from the model itself."""
+    names = set()
+    for part, field in Conditions.model_fields.items():
+        inner = [t for t in getattr(field.annotation, "__args__", ()) if hasattr(t, "model_fields")]
+        names |= {f"{part}.{leaf}" for leaf in inner[0].model_fields} if inner else {part}
+    return names
