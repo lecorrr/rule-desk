@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 
@@ -12,6 +12,7 @@ from ruledesk.core.replay import (
     Comparison,
     PastDecision,
     Tally,
+    combined,
     compare,
     masked,
 )
@@ -56,6 +57,36 @@ def test_a_replay_comes_to_the_same_decisions(
         count=len(changed), amount=sum(a.case.document.amount for a, _ in changed)
     )
     assert result.posted_after.count == sum(p.decision.action is Action.POST for p in expected)
+
+
+@given(RULE_SETS, RULE_SETS, case_lists())
+def test_parts_with_other_clients_add_up(then: RuleSet, now: RuleSet, cases: list[Case]) -> None:
+    """Also what cannot be repeated, here because the wrong rules are said to have been there."""
+    old, new = Decider(then), Decider(now)
+
+    def part(clients: Sequence[str]) -> Comparison:
+        own = [c for c in cases if c.document.client_code in clients]
+        return compare(decided(old, own), {1: new}, old, new)
+
+    whole = part(["11111111", "11111112", "11111113"])
+    assert combined([part(["11111112"]), part(["11111111", "11111113"])]) == whole
+
+
+def test_parts_meet_in_the_same_hour() -> None:
+    cases = [case(id=i, amount=200_000, client_code=code) for i, code in enumerate(CLIENTS)]
+    both = {NOON: Tally(count=2, amount=400_000)}
+    for old, new, expected in ((SMALL_ONLY, LARGER, (both, {})), (LARGER, SMALL_ONLY, ({}, both))):
+        parts = [compare(decided(old, [one]), {1: old}, old, new) for one in cases]
+        result = combined(parts)
+        assert (_not_empty(result.loosened), _not_empty(result.tightened)) == expected
+
+
+def _not_empty(by_hour: Mapping[datetime, Tally]) -> dict[datetime, Tally]:
+    return {hour: tally for hour, tally in by_hour.items() if tally.count}
+
+
+def test_no_parts_combine_to_an_empty_comparison() -> None:
+    assert combined([]) == Comparison()
 
 
 def test_a_decision_that_the_rules_do_not_give_is_noticed() -> None:

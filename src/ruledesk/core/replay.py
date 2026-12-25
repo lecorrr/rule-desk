@@ -253,3 +253,30 @@ def compare(
                     sums.add_unproven(case, past.decision, again)
                 sums.count(case, old, new)
     return sums.comparison()
+
+
+def combined(parts: Iterable[Comparison]) -> Comparison:
+    """One comparison out of several, each made over other clients."""
+    parts = list(parts)
+    shifts: defaultdict[tuple[Decision, Decision], Tally] = defaultdict(Tally)
+    hours: dict[datetime, Hour] = {}
+    for part in parts:
+        for shift in part.shifts:
+            shifts[shift.before, shift.after] += shift.tally
+        for hour in part.hours:
+            so_far = hours.get(hour.start, Hour(start=hour.start))
+            hours[hour.start] = Hour(
+                start=hour.start,
+                loosened=so_far.loosened + hour.loosened,
+                tightened=so_far.tightened + hour.tightened,
+            )
+    return Comparison(
+        documents=sum((part.documents for part in parts), Tally()),
+        posted_before=sum((part.posted_before for part in parts), Tally()),
+        posted_after=sum((part.posted_after for part in parts), Tally()),
+        unproven=sum(part.unproven for part in parts),
+        unproven_examples=_largest(e for part in parts for e in part.unproven_examples),
+        shifts=_ordered(Shift(before=b, after=a, tally=tally) for (b, a), tally in shifts.items()),
+        hours=tuple(hours[start] for start in sorted(hours)),
+        examples=_largest(e for part in parts for e in part.examples),
+    )
