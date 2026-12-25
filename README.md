@@ -113,19 +113,20 @@ docker compose exec desk rule-desk status
 
 ## What was measured
 
-On four processors and 16 GB, with everything in containers on the same machine.
+On a laptop with 24 threads, with everything in containers on it. A star marks what was measured on a smaller
+machine, with four processors and 16 GB.
 
 | Question | Result |
 |---|---|
-| How long does a forecast take? | 4 to 6 s from the push to the report, for a month of 128,104 documents. For 770,000 documents the replay takes 15 s with two processes and 8 s with four |
-| How many documents do the engines decide? | One about 5,000 a second, two 9,000, four 11,000. Eight are slower than four, because Oracle and the engines share four processors. **The files of the database were in memory here**, so a disk will be slower: `make load` measures it on your machine |
+| How long does a forecast take? | About 4 s from the push to the report, for a month of 128,104 documents. For 770,000 documents the replay takes 15 s with two processes and 8 s with four\* |
+| How many documents do the engines decide? | One 13,000 a second, two 17,000, four 22,000, and eight no more than four. One engine decides a month of this bank in ten seconds: **the second one is there for the day when the first one dies**. `make load` measures it on your machine |
 | How fast are bad rules gone? | Within 10 s of the first stolen payment. Between 40 and 280 of them were posted by then: **the watch limits a loss, it does not prevent one** |
-| And if the desk and the three products were just killed? | The old rules are back within 4 s of the desk's start, without waiting for the products |
-| What if a program does not die, but freezes with a lock in its hands? | A rollback gets through after 109 s, and a second desk takes over after 115 s |
+| And if the desk and the three products were just killed? | The old rules are back about 2 s after the desk's start, without waiting for the products |
+| What if a program does not die, but freezes with a lock in its hands? | A rollback gets through after 109 s, and a second desk takes over after 115 s\* |
 | Can a client get past a daily limit when several engines work at once? | No. `make load` kills one of eight engines every half second while the rules change every second. Afterwards it decides all 60,000 documents again, and each one has exactly the decision that the rules of its moment give |
-| What if Oracle is killed while the engines work? | They go on 5 s after it is back. Three times out of three, every one of 40,000 documents was decided once and rightly |
+| What if Oracle is killed while the engines work? | They go on 5 s after it is back. Three times out of three, every one of 40,000 documents was decided once and rightly\* |
 | What if the desk is killed, or an answer gets lost? | Nothing is lost and nothing happens twice. The tests kill it at every single write, and 4,900 random sequences of people, failures and kills all end with everybody knowing the same |
-| Would the tests notice a mistake in the logic? | They notice 97.4 % of 2,548 deliberate ones. The others change wording, or nothing at all |
+| Would the tests notice a mistake in the logic? | They notice 97.6 % of 2,548 deliberate ones. The others change wording, or nothing at all |
 
 ## What has not run
 

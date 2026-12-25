@@ -15,9 +15,9 @@
 |---|---|
 | Changes of the rules | a few in a week, a handful under way at the same time |
 | Documents | 6,000 on a working day in the lab, and 130,000 in the month that a forecast replays |
-| An engine | takes up to 200 documents of one client at a time, and looks for work every half second. About 5,000 documents a second |
+| An engine | takes up to 200 documents of one client at a time, and looks for work every half second. 13,000 documents a second on a laptop |
 | The desk | looks at everything once a minute, at once when a webhook wakes it, and every 5 s while a release is on trial or on watch |
-| A forecast | 4 to 6 s from the push to the report |
+| A forecast | About 4 s from the push to the report |
 | The products may be away | for as long as they like: the desk asks again after 10 s, and then less and less often, down to every 10 min |
 | The engines may be away | documents wait. On a watch the old rules come back after 10 min, because the policy says so |
 | The desk may be away | for as long as it likes while nothing is on watch. During a watch nobody looks until it is back: seconds after a crash, two minutes when it froze |
