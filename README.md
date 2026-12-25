@@ -1,5 +1,7 @@
 # Rule Desk
 
+[![CI](https://github.com/lecorrr/rule-desk/actions/workflows/ci.yml/badge.svg)](https://github.com/lecorrr/rule-desk/actions/workflows/ci.yml)
+
 [Українською](README.uk.md)
 
 A bank lets a rule engine post most payments without a person looking at them. Whoever changes those rules
@@ -115,13 +117,15 @@ On four processors and 16 GB, with everything in containers on the same machine.
 
 | Question | Result |
 |---|---|
-| How long does a forecast take? | 4 to 6 s from the push to the report, for a month of 128,104 documents |
+| How long does a forecast take? | 4 to 6 s from the push to the report, for a month of 128,104 documents. For 770,000 documents the replay takes 15 s with two processes and 8 s with four |
+| How many documents do the engines decide? | One about 5,000 a second, two 9,000, four 11,000. Eight are slower than four, because Oracle and the engines share four processors. **The files of the database were in memory here**, so a disk will be slower: `make load` measures it on your machine |
 | How fast are bad rules gone? | Within 10 s of the first stolen payment. Between 40 and 280 of them were posted by then: **the watch limits a loss, it does not prevent one** |
 | And if the desk and the three products were just killed? | The old rules are back within 4 s of the desk's start, without waiting for the products |
 | What if a program does not die, but freezes with a lock in its hands? | A rollback gets through after 109 s, and a second desk takes over after 115 s |
-| Can a client get past a daily limit when several engines work at once? | Not with four engines on one database |
+| Can a client get past a daily limit when several engines work at once? | No. `make load` kills one of eight engines every half second while the rules change every second. Afterwards it decides all 60,000 documents again, and each one has exactly the decision that the rules of its moment give |
+| What if Oracle is killed while the engines work? | They go on 5 s after it is back. Three times out of three, every one of 40,000 documents was decided once and rightly |
 | What if the desk is killed, or an answer gets lost? | Nothing is lost and nothing happens twice. The tests kill it at every single write, and 4,900 random sequences of people, failures and kills all end with everybody knowing the same |
-| Would the tests notice a mistake in the logic? | They notice 97.7 % of 2,333 deliberate ones. The others change wording, or nothing at all |
+| Would the tests notice a mistake in the logic? | They notice 97.4 % of 2,548 deliberate ones. The others change wording, or nothing at all |
 
 ## What has not run
 
@@ -129,13 +133,9 @@ On four processors and 16 GB, with everything in containers on the same machine.
   11.3, 10.2 and 10.2, and every kind of call between them and the desk was compared with the description of
   the interface that Atlassian publishes. The tests of these interfaces can run against real products too, and
   have not yet: that needs a licence.
-- **A load test.** How many documents per second the engines decide, and how a month of millions replays, is
-  not measured.
 - **A bank.** The documents are a table of this project. In a bank, `adapters/environment.py` is where the
   desk would meet the bank's own engine.
 - **TLS and a reverse proxy.** The port for webhooks speaks plain HTTP and belongs behind one.
-- **The pipeline.** `.github/workflows/ci.yml` calls the same `make` targets as this page, and has not run on
-  GitHub yet.
 
 ## With products of your own
 
@@ -162,7 +162,7 @@ make databases
 make check
 ```
 
-`make` lists the other commands.
+`make load` measures the engines, and `make` lists the other commands.
 
 | Folder | Holds |
 |---|---|

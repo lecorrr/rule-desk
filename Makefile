@@ -84,11 +84,11 @@ test: ## The tests, with the floor for coverage. Those on Oracle need `make data
 
 check: lint long test ## Everything the pipeline runs on the code
 
-# The floor only goes up. `mutmut results` lists the survivors, and `mutmut show` one of them.
 load: ## How fast one to eight engines decide, and whether they stay right while they are killed: a minute
 	$(RUN) python -m lab.load
 
-mutants: ## Break the core in 2,300 ways. The tests have to notice 97 % of them: two minutes
+# The floor only goes up. `mutmut results` lists the survivors, and `mutmut show` one of them.
+mutants: ## Break the core in 2,500 ways. The tests have to notice 97 % of them: two minutes
 	uv run --locked --group mutants mutmut run
 	uv run --locked --group mutants mutmut export-cicd-stats
 	@$(RUN) python -c "import json; s = json.load(open('mutants/mutmut-cicd-stats.json')); \

@@ -15,7 +15,7 @@
 |---|---|
 | Changes of the rules | a few in a week, a handful under way at the same time |
 | Documents | 6,000 on a working day in the lab, and 130,000 in the month that a forecast replays |
-| An engine | takes up to 200 documents of one client at a time, and looks for work every half second |
+| An engine | takes up to 200 documents of one client at a time, and looks for work every half second. About 5,000 documents a second |
 | The desk | looks at everything once a minute, at once when a webhook wakes it, and every 5 s while a release is on trial or on watch |
 | A forecast | 4 to 6 s from the push to the report |
 | The products may be away | for as long as they like: the desk asks again after 10 s, and then less and less often, down to every 10 min |
@@ -30,7 +30,7 @@ So every call either has a key by which the other side knows it, or the desk loo
 | Call | The other side is down | It is slow | The call came through twice |
 |---|---|---|---|
 | Engine to the bank's database | Documents wait. The engine tries again after half a second, and up to 30 s. `/healthz` fails after a minute | It has 60 s for an answer, then it counts as down | A batch is one transaction, and a document has one decision by its key |
-| Engine to one client's documents | One batch that fails lets its client rest, from a second up to 30 s, and the others go on. Three in a row are taken for the database. `/healthz` counts clients that have failed for a minute, and the log names them | the same as above | The same |
+| Engine to one client's documents | One batch that fails lets its client rest, from a second up to 30 s, and the others go on. Three in a row are taken for the database. `/healthz` counts clients that have failed for a minute, and the log names them | A client that stays locked for five seconds is waited for, a second at a time. After a minute `/healthz` counts it too | The same |
 | Desk to the bank's database | No engine decides anything either. The desk tries again every 5 s | 60 s | A release goes out once and comes back once. A repeated call gets the number of the first switch |
 | Desk to its registry | **The desk ends, and nobody watches production until the registry is back.** A person can roll back with `rule-desk rollback`, which needs the bank's database alone | 60 s | A record is saved over the revision that was read, or not at all |
 | Desk to Bitbucket | Checks and approvals wait. So does production, because nobody can read whether there is a freeze. A watch goes on | 5 s to connect, 20 s for each part of an answer, 60 s for all of it | Builds and the report have keys. The comment has a hidden mark, and the desk looks for it before it writes |
