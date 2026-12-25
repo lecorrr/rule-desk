@@ -208,8 +208,8 @@ def check_report(check: Check) -> Blocks:
     blocks: list[Block] = [paragraph(f"{headline(check)}.")]
     if check.remarks:
         blocks += [paragraph("Зауваження:"), _short_list(check.remarks)]
-    if check.impact is not None and check.policy is not None:
-        blocks += _impact(check.impact, check.policy.replay.days, check.checked_at)
+    if check.impact is not None and check.days is not None:
+        blocks += _impact(check.impact, check.days, check.checked_at)
     if check.why_high:
         blocks += [paragraph("Потрібен ризик-офіцер:"), _short_list(check.why_high)]
     return tuple(blocks)

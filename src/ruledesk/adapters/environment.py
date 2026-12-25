@@ -147,6 +147,12 @@ class OracleEnvironment:
             decided, first_day, first_submitted = cursor.fetchone()
             return Span(decided, first_day and first_day.date(), first_submitted)
 
+    def first_day(self) -> date | None:
+        with self._database.transaction() as cursor:
+            cursor.execute("SELECT MIN(kyiv_day) FROM decisions")
+            (first,) = cursor.fetchone()
+            return first and first.date()  # type: ignore[no-any-return]  # rows have no types
+
     def oldest_waiting(self) -> datetime | None:
         """When the oldest document without a decision was submitted."""
         with self._database.transaction() as cursor:

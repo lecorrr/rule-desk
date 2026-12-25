@@ -29,8 +29,8 @@ class Checker:
         if not problems and found.rules is not None and found.policy is not None:
             before = self._rules(subject.base)
             if before.digest != found.rules.digest:
-                month = Replay(*_whole_days(now, found.policy), before, found.rules)
-                forecast = self._production.replay(month)
+                first, last = _whole_days(now, found.policy)
+                forecast = self._production.replay(Replay(first, last, before, found.rules))
                 if forecast.unproven:
                     problems.append(Problem("", 0, messages.unproven(forecast)))
                 else:
@@ -40,6 +40,7 @@ class Checker:
                         after=ceiling(found.rules),
                         policy_changes=found.policy_changes,
                         is_emergency=subject.is_emergency,
+                        days=self._days_of_a_young_bank(first, last),
                     )
         return Check(
             subject=subject,
@@ -64,6 +65,14 @@ class Checker:
         if not self._code.contains(subject.commit, subject.main):
             texts.append("гілка відстала: влийте в неї основну, інакше прогноз буде не про те")
         return [Problem("", 0, text) for text in texts]
+
+    def _days_of_a_young_bank(self, first: date, last: date) -> int | None:
+        """None: there is as much history as the policy asks for. Days without any would make the
+        average day look smaller than it is."""
+        begun = self._production.first_day()
+        if begun is None or begun <= first:
+            return None
+        return max(1, (last - begun).days + 1)
 
     def _rules(self, digest: str) -> RuleSet:
         """The registry knows every release, and the bank the rules it had before the desk."""

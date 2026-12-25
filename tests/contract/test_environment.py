@@ -87,6 +87,17 @@ def test_an_environment_starts_with_its_first_rules(place: Place) -> None:
         place.start(NEW)
 
 
+def test_the_history_begins_with_the_oldest_document_that_was_decided(place: Place) -> None:
+    environment = place.environment
+    place.start(OLD)
+    days = [place.ago(days=days) for days in (3, 9, 5)]
+    assert environment.first_day() is None
+    place.send([document(submitted_at=moment) for moment in days])
+    assert environment.first_day() is None, "nothing is decided"
+    place.decide()
+    assert environment.first_day() == days[1].astimezone(KYIV).date()
+
+
 def test_a_release_goes_out_once(place: Place) -> None:
     place.start(OLD)
     environment = place.environment

@@ -91,6 +91,9 @@ class Environment(RuleStore, Protocol):
 
     def span(self, switch: int) -> Span: ...
 
+    def first_day(self) -> date | None:
+        """In Kyiv, of the oldest document that was decided."""
+
     def oldest_waiting(self) -> datetime | None:
         """When the oldest document without a decision was submitted."""
 

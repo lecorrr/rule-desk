@@ -184,8 +184,8 @@ def _builds(change: Change, url: str) -> list[Build]:
 
 def _report(check: Check, url: str) -> Report:
     facts: list[tuple[str, str]] = []
-    if check.impact is not None and check.policy is not None:
-        moved = messages.facts(check.impact, check.policy.replay.days)
+    if check.impact is not None and check.days is not None:
+        moved = messages.facts(check.impact, check.days)
         facts = [(what, f"{now} → {after}") for what, now, after in moved]
     return Report(
         title="Перевірка правил",

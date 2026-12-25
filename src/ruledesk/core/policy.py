@@ -114,7 +114,7 @@ class Policy(Strict):
             reasons.append(
                 f"інакше вирішується {changed:.2f}% документів, межа {limits.changed_percent:g}%"
             )
-        per_day = forecast.newly_posted.amount // self.replay.days
+        per_day = forecast.newly_posted.amount // (impact.days or self.replay.days)
         if per_day > limits.newly_posted_per_day:
             reasons.append(
                 f"без людини проходитиме ще {money(per_day)} на день, "
@@ -167,6 +167,8 @@ class Impact(Strict):
     after: Ceiling
     policy_changes: bool = False
     is_emergency: bool = False
+    days: Annotated[int, Field(ge=1)] | None = Field(default=None, exclude_if=lambda d: d is None)
+    """The days of the forecast, where the bank has less history than the policy replays."""
 
 
 def percent(part: int, whole: int) -> float:

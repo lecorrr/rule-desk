@@ -370,3 +370,28 @@ def test_a_pull_request_without_an_answer_does_not_block_the_next(
     harness.run()
     assert harness.registry.change(first) is None
     assert harness.stage(second) is Stage.APPROVAL
+
+
+@pytest.mark.parametrize(("days", "history"), [(3, None), (6, 3)])
+def test_a_young_bank_is_judged_by_the_days_it_has(
+    harness: Harness, days: int, history: int | None
+) -> None:
+    """It has decided documents for three days."""
+    policy = repository()["policy.yaml"].replace("{days: 3,", f"{{days: {days},")
+    limit = "newly_posted_per_day: 100 000.00"
+    assert limit in policy
+    harness.commit_to_main({"policy.yaml": policy.replace(limit, "newly_posted_per_day: 1 200.00")})
+    files = dict(harness.bitbucket.files_at("main")) | {
+        "rules.yaml": repository("2 000.00")["rules.yaml"]
+    }
+    number = harness.propose(files)
+    harness.run()
+    check = harness.change(number).check
+    assert check is not None
+    assert check.impact is not None
+    assert check.impact.days == history
+    assert check.days == 3
+    # Three times 1 500 hryvnias in three days
+    (reason,) = check.why_high
+    assert "1 500.00 грн на день" in reason.replace("\u00a0", " ")
+    assert "за 3 дн." in str(harness.confluence.pages)

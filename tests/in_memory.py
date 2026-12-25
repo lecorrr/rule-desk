@@ -154,6 +154,9 @@ class InMemoryBank:
             first_submitted=min((case.document.submitted_at for case in cases), default=None),
         )
 
+    def first_day(self) -> date | None:
+        return min((past.case.day for past in self._past()), default=None)
+
     def oldest_waiting(self) -> datetime | None:
         return min((document.submitted_at for document in self.waiting), default=None)
 

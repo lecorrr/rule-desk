@@ -43,6 +43,9 @@ def test_people_are_the_same_however_their_logins_are_typed() -> None:
             "замало історії для прогнозу: 999 документів із потрібних 1 000",
         ),
         (impact(documents=1_000), None),
+        # the same money in three days, because the bank has no more history than that
+        (impact(changed=1, amount=30 * 100_000, days=3), "10 000.00 грн на день"),
+        (impact(changed=1, amount=3 * 100_000, days=3), None),
         (impact(documents=0), "замало історії"),
         (impact(after=Ceiling(HALF_A_MILLION, None)), None),
         (impact(after=Ceiling(HALF_A_MILLION + 1, None)), "до 500 000.01 грн, межа 500 000.00"),

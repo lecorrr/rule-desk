@@ -70,6 +70,13 @@ class Check(_Record):
         return not self.problems
 
     @property
+    def days(self) -> int | None:
+        """How many days the forecast covers."""
+        if self.impact is None or self.policy is None:
+            return None
+        return self.impact.days or self.policy.replay.days
+
+    @property
     def changes_rules(self) -> bool:
         return self.digest != self.subject.base
 
