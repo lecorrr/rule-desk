@@ -3,16 +3,92 @@
 from __future__ import annotations
 
 import pytest
-from harness import Harness, new_harness
+from harness import Harness, new_harness, rules
 from samples import repository, rules_file
-from world import AUTHOR, REVIEWER
+from world import AUTHOR, DESK, OFFICER, REVIEWER
 
-from ruledesk.core.change import Stage
+from lab.fakes.jira import APPROVED, NEW, STATUSES, WAITING
+from ruledesk.core.change import Approval, Role, Stage
+
+HIGH = "20 000.00"
+"""The policy lets a second engineer alone allow payments up to 10 000.00."""
 
 
 @pytest.fixture
 def harness() -> Harness:
     return new_harness()
+
+
+def test_a_check_ends_with_a_forecast_and_waits_for_a_second_engineer(harness: Harness) -> None:
+    number = harness.propose(repository("2 000.00"))
+    harness.run()
+    change = harness.change(number)
+    assert (change.issue, change.author) == ("RULE-1", AUTHOR)
+    assert change.stage is Stage.APPROVAL
+    assert change.waiting_for == ("погодження другого інженера в Bitbucket",)
+    assert change.check is not None
+    assert change.check.impact is not None
+    forecast = change.check.impact.forecast
+    # Three days with 500, 900, 1 500, 2 500 and 9 000 hryvnias each: one more of them passes.
+    assert (forecast.documents.count, forecast.changed.count) == (15, 3)
+    assert forecast.newly_posted.amount == 450_000
+    assert harness.builds(number) == {"check": "SUCCESSFUL", "approval": "INPROGRESS"}
+    assert harness.issue(number).status == WAITING
+
+
+def test_a_merge_becomes_a_release_with_the_names_of_who_approved(harness: Harness) -> None:
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.APPROVED)
+    assert harness.builds(number) == {"check": "SUCCESSFUL", "approval": "SUCCESSFUL"}
+    harness.merge(number)
+    harness.run()
+    change = harness.change(number)
+    assert change.stage is Stage.TEST
+    assert change.approvals == (Approval(login=REVIEWER.casefold(), role=Role.REVIEWER),)
+    assert change.release is not None
+    assert (change.release.digest, change.release.base) == (
+        rules("2 000.00").digest,
+        rules().digest,
+    )
+
+
+def test_mistakes_are_shown_and_can_be_corrected(harness: Harness) -> None:
+    broken = {"rules.yaml": rules_file("2 000.00").replace("action: post", "action: past")}
+    number = harness.propose(broken)
+    harness.run()
+    assert harness.stage(number) is Stage.CHECKING
+    assert harness.builds(number)["check"] == "FAILED"
+    head = harness.bitbucket.pull_requests[number].head
+    (annotation,) = harness.bitbucket.annotations[head, "rule-desk"]
+    assert (annotation["path"], annotation["line"]) == ("rules.yaml", 4)
+    assert harness.issue(number).status == NEW
+
+    harness.person(AUTHOR).commit("rule-1", {"rules.yaml": rules_file("2 000.00")}, "Виправлено")
+    harness.run()
+    assert harness.stage(number) is Stage.APPROVAL
+    assert harness.builds(number)["check"] == "SUCCESSFUL"
+
+
+@pytest.mark.parametrize(
+    ("title", "why"),
+    [
+        ("Підняти ліміт", "назва пул-реквеста має починатися з номера задачі"),
+        ("RULE-99 Підняти ліміт", "задачі RULE-99 немає в Jira"),
+    ],
+)
+def test_a_change_belongs_to_an_issue(harness: Harness, title: str, why: str) -> None:
+    number = harness.person(AUTHOR).propose(title, "somewhere", repository("2 000.00"))
+    harness.run()
+    change = harness.change(number)
+    assert (change.stage, change.issue) == (Stage.CHECKING, None)
+    assert change.check is not None
+    assert why in str([str(problem) for problem in change.check.problems])
+
+    issue = harness.person(AUTHOR).open_issue("Підняти ліміт")
+    harness.person(AUTHOR).rename(number, f"{issue} Підняти ліміт")
+    harness.run()
+    assert harness.stage(number) is Stage.APPROVAL
+    assert harness.issue(number).status == WAITING
 
 
 # --- approvals
@@ -26,6 +102,87 @@ def test_nobody_approves_a_change_of_their_own(harness: Harness) -> None:
     harness.run()
     assert harness.stage(number) is Stage.APPROVAL
     assert harness.change(number).approvals == ()
+
+
+def test_an_approval_is_for_what_was_seen(harness: Harness) -> None:
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.APPROVED)
+    harness.person(AUTHOR).commit("rule-1", {"rules.yaml": rules_file("9 000.00")}, "Ще трохи")
+    harness.run()
+    assert harness.stage(number) is Stage.APPROVAL
+    assert harness.change(number).approvals == ()
+    assert harness.builds(number)["approval"] == "INPROGRESS"
+
+
+def test_a_high_impact_waits_for_the_risk_officer_as_well(harness: Harness) -> None:
+    number = harness.propose(repository(HIGH))
+    harness.run()
+    change = harness.change(number)
+    assert change.check is not None
+    (why,) = change.check.why_high
+    assert "одним платежем без людини зможе пройти" in why
+    assert len(change.waiting_for) == 2
+    assert harness.issue(number).status == WAITING
+
+    harness.approve(number)
+    harness.run()
+    assert harness.change(number).waiting_for == ("погодження ризик-офіцера в Jira",)
+    harness.approve_risk(number)
+    harness.run()
+    change = harness.change(number)
+    assert change.stage is Stage.APPROVED
+    assert [approval.login for approval in change.approvals] == [OFFICER, REVIEWER.casefold()]
+    assert harness.issue(number).status == APPROVED
+
+
+def test_the_risk_officer_answers_the_question_about_this_check(harness: Harness) -> None:
+    """An approval that came before the last commit says nothing about it."""
+    number = harness.propose(repository(HIGH))
+    harness.run()
+    harness.approve_risk(number)
+    harness.run()
+    assert harness.change(number).waiting_for == ("погодження другого інженера в Bitbucket",)
+    harness.person(AUTHOR).commit("rule-1", {"rules.yaml": rules_file("90 000.00")}, "Ще трохи")
+    harness.run()
+    harness.approve(number)
+    harness.run()
+    assert harness.change(number).waiting_for == ("погодження ризик-офіцера в Jira",)
+    assert harness.issue(number).status == WAITING, "the question has to be asked again"
+    harness.approve_risk(number)
+    harness.run()
+    assert harness.stage(number) is Stage.APPROVED
+
+
+def test_a_risk_officer_may_be_quicker_than_the_desk(harness: Harness) -> None:
+    """They approve in the very moment in which the issue reaches them."""
+    number = harness.propose(repository(HIGH))
+
+    def approve_at_once(call: str) -> None:
+        if "Jira POST" in call and "transitions" in call:
+            harness.faults.meanwhile = None
+            harness.approve_risk(number)
+
+    harness.faults.meanwhile = approve_at_once
+    harness.approve(number)
+    harness.run()
+    assert harness.stage(number) is Stage.APPROVED
+
+
+def test_nobody_else_can_approve_a_risk(harness: Harness) -> None:
+    """Jira would let them: the desk looks at who did it."""
+    number = harness.propose(repository(HIGH))
+    harness.run()
+    issue = harness.change(number).issue
+    assert issue is not None
+    harness.approve(number)
+    for login in (AUTHOR, DESK):
+        harness.person(login).approve_issue(issue)
+        harness.run()
+        assert harness.change(number).waiting_for == ("погодження ризик-офіцера в Jira",)
+        harness.person(login).move_issue(issue, WAITING)
+    harness.approve_risk(number)
+    harness.run()
+    assert harness.stage(number) is Stage.APPROVED
 
 
 def test_a_pull_request_cannot_loosen_its_own_policy(harness: Harness) -> None:
@@ -113,6 +270,31 @@ def test_a_declined_pull_request_can_be_reopened(harness: Harness) -> None:
     assert harness.stage(number) is Stage.DECLINED
     harness.person(AUTHOR).reopen(number)
     harness.approve(number)
+    harness.run()
+    assert harness.stage(number) is Stage.APPROVED
+
+
+@pytest.mark.parametrize("answer_is_lost", [False, True])
+def test_the_risk_officer_is_asked_again_after_a_reopening(
+    harness: Harness, answer_is_lost: bool
+) -> None:
+    number = harness.propose(repository("20 000.00"))
+    harness.run()
+    harness.person(AUTHOR).decline(number)
+    jira = harness.connections["Jira"]
+    if answer_is_lost:  # the issue has moved, and the desk does not know
+        jira.loses_answer = lambda: harness.issue(number).status == STATUSES[8]
+        harness.try_to_run()
+        jira.loses_answer = lambda: False
+    else:
+        harness.run()
+    assert harness.issue(number).status == STATUSES[8]
+    harness.person(AUTHOR).reopen(number)
+    harness.clock.forward(minutes=11)
+    harness.run()
+    assert (harness.stage(number), harness.issue(number).status) == (Stage.APPROVAL, WAITING)
+    harness.approve(number)
+    harness.approve_risk(number)
     harness.run()
     assert harness.stage(number) is Stage.APPROVED
 

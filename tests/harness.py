@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any
@@ -10,12 +11,13 @@ from typing import Any
 from faults import Faults, FaultyTransport, with_faults
 from in_memory import Clock, InMemoryBank, InMemoryRegistry
 from samples import document, repository
-from world import AUTHOR, DESK, REVIEWER, World, fake_world
+from world import AUTHOR, DESK, OFFICER, REVIEWER, World, fake_world
 
 from lab.fakes.bitbucket import Bitbucket as FakeBitbucket
 from lab.fakes.confluence import HOME
 from lab.fakes.confluence import Confluence as FakeConfluence
 from lab.fakes.jira import STATUSES
+from lab.fakes.jira import Issue as FakeIssue
 from lab.fakes.jira import Jira as FakeJira
 from lab.fakes.repository import MAIN
 from lab.people import Person
@@ -27,8 +29,9 @@ from ruledesk.adapters.rest import Rest
 from ruledesk.core.change import Change, Stage
 from ruledesk.core.model import Action, Decision, Document, RuleSet
 from ruledesk.core.reading import read_rules
+from ruledesk.desk.notifying import APPROVAL_BUILD, CHECK_BUILD
 from ruledesk.desk.service import Bank, Desk
-from ruledesk.ports import Products
+from ruledesk.ports import Products, UnavailableError
 
 INCIDENT = "Інцидент"
 JIRA_STATUSES = {
@@ -50,7 +53,7 @@ ADDRESSES = WebAddresses(
     project="RULES",
     repository="posting",
 )
-LOOPS = ("reviewer",)
+LOOPS = ("reviewer", "notifier")
 AMOUNTS = (50_000, 90_000, 150_000, 250_000, 900_000)
 """The documents of an ordinary day, in kopiykas. Every limit in the tests meets some of them."""
 
@@ -119,6 +122,13 @@ class Harness:
             [page.version for page in self.confluence.pages.values()],
         )
 
+    def try_to_run(self) -> None:
+        """The same as `run` while a product is down: one loop may fail, and the others go on."""
+        for _ in range(5):
+            for loop in LOOPS:
+                with suppress(UnavailableError):
+                    getattr(self.desk, loop).run_once()
+
     # --- where things stand
 
     def change(self, number: int) -> Change:
@@ -128,6 +138,17 @@ class Harness:
 
     def stage(self, number: int) -> Stage:
         return self.change(number).stage
+
+    def issue(self, number: int) -> FakeIssue:
+        """The issue of a pull request."""
+        key = self.change(number).issue
+        assert key is not None
+        return self.jira.issue(key)
+
+    def builds(self, number: int) -> dict[str, str]:
+        """The builds of the head of a pull request, by the last part of their key."""
+        builds = self.bitbucket.builds.get(self.bitbucket.pull_requests[number].head, {})
+        return {key.rpartition("-")[2]: build["state"] for key, build in builds.items()}
 
     # --- what people do
 
@@ -143,6 +164,9 @@ class Harness:
 
     def approve(self, number: int) -> None:
         self.person(REVIEWER).approve(number)
+
+    def approve_risk(self, number: int) -> None:
+        self.person(OFFICER).approve_issue(self.issue(number).key)
 
     def merge(self, number: int) -> None:
         self.person(AUTHOR).merge(number)
@@ -206,6 +230,7 @@ def new_harness() -> Harness:
     world = fake_world(repository())
     assert world.fakes is not None
     jira, bitbucket, confluence = world.fakes
+    bitbucket.required_builds.append({"buildParentKeys": [CHECK_BUILD, APPROVAL_BUILD]})
     clock = Clock()
     test, production = InMemoryBank(clock), InMemoryBank(clock)
     clock.forward(days=-3)
