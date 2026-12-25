@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 
-from ruledesk.core.change import Rollout
+from ruledesk.core.change import Change, Rollout, Stage
 from ruledesk.core.flow import InForce
 from ruledesk.core.model import RuleSet
 from ruledesk.core.replay import Comparison
+from ruledesk.core.text import Blocks
 from ruledesk.errors import RuleDeskError
+
+
+class StaleChangeError(RuleDeskError):
+    """Somebody saved the change after it was read. Read it again and start over."""
 
 
 class SwitchRejectedError(RuleDeskError):
@@ -77,3 +83,38 @@ class Environment(RuleStore, Protocol):
 
     def replay(self, what: Replay) -> Comparison:
         """See `core.replay.compare`."""
+
+
+# --- the registry
+
+
+@dataclass(frozen=True, slots=True)
+class Event:
+    """One step of a change."""
+
+    id: int
+    at: datetime
+    stage: Stage
+    summary: str
+    issue_comment: Blocks | None
+    """What the desk writes in the issue about it."""
+
+
+class Registry(Protocol):
+    def change(self, pull_request: int) -> Change | None: ...
+
+    def changes(self, stages: Collection[Stage]) -> list[Change]: ...
+
+    def releases(self, limit: int) -> list[Change]:
+        """The changes that became a release, the latest first."""
+
+    def save(self, change: Change, summary: str, issue_comment: Blocks | None) -> Change:
+        """Writes the record and its event. Raises `StaleChangeError` when the record moved on."""
+
+    def next_release(self) -> int: ...
+
+    def save_rules(self, rules: RuleSet) -> None: ...
+
+    def rules(self, digest: str) -> RuleSet | None: ...
+
+    def events(self, pull_request: int, after: int) -> list[Event]: ...

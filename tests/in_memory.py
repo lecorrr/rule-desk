@@ -6,19 +6,20 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from collections.abc import Collection, Iterator
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 
 from samples import NOON
 
-from ruledesk.core.change import Rollout
+from ruledesk.core.change import Change, DeliveryState, Rollout, Stage, Target
 from ruledesk.core.deciding import Case, Decider, Posted
 from ruledesk.core.flow import InForce
-from ruledesk.core.model import Action, Document, Facts, RuleSet
+from ruledesk.core.model import Action, Document, Facts, RuleSet, read_content
 from ruledesk.core.replay import Comparison, PastDecision, compare
+from ruledesk.core.text import Blocks
 from ruledesk.engine.batch import Waiting, Work, decide
-from ruledesk.ports import Replay, Span, SwitchRejectedError
+from ruledesk.ports import Event, Replay, Span, StaleChangeError, SwitchRejectedError
 
 
 @dataclass(slots=True)
@@ -174,3 +175,70 @@ def _totals(past: list[PastDecision]) -> dict[date, Posted]:
             so_far = totals.get(one.case.day, Posted())
             totals[one.case.day] = so_far.plus(one.case.document.amount)
     return totals
+
+
+# --- the registry
+
+
+@dataclass(frozen=True, slots=True)
+class _Row:
+    """Of the table `deliveries`."""
+
+    revision: int = 0
+    state: DeliveryState = field(default_factory=DeliveryState)
+    failures: int = 0
+    not_before: datetime | None = None
+
+
+class InMemoryRegistry:
+    def __init__(self, clock: Clock) -> None:
+        self._clock = clock
+        self._changes: dict[int, Change] = {}
+        self._events: defaultdict[int, list[Event]] = defaultdict(list)
+        self._deliveries: dict[tuple[int, Target], _Row] = {}
+        self._rules: dict[str, str] = {}
+        self._last_event = 0
+        self._last_release = 0
+        self._is_locked = False
+
+    def change(self, pull_request: int) -> Change | None:
+        return self._changes.get(pull_request)
+
+    def changes(self, stages: Collection[Stage]) -> list[Change]:
+        found = [change for change in self._changes.values() if change.stage in stages]
+        return sorted(found, key=lambda change: change.pull_request)
+
+    def releases(self, limit: int) -> list[Change]:
+        found = [(c.release.number, c) for c in self._changes.values() if c.release is not None]
+        return [change for _, change in sorted(found, key=lambda pair: -pair[0])[:limit]]
+
+    def save(self, change: Change, summary: str, issue_comment: Blocks | None) -> Change:
+        known = self._changes.get(change.pull_request)
+        if (known.revision if known else 0) != change.revision:
+            raise StaleChangeError(f"pull request {change.pull_request} was saved by somebody else")
+        others = [c for number, c in self._changes.items() if number != change.pull_request]
+        if change.stage is Stage.WATCH and any(c.stage is Stage.WATCH for c in others):
+            raise ValueError("production has room for one watch")
+        # What a database would do: only what can be written as text is remembered.
+        text = change.updated(revision=change.revision + 1).model_dump_json()
+        saved = Change.model_validate_json(text)
+        self._changes[change.pull_request] = saved
+        self._last_event += 1
+        event = Event(self._last_event, change.updated_at, change.stage, summary, issue_comment)
+        self._events[change.pull_request].append(event)
+        if known is None:
+            self._deliveries |= {(change.pull_request, target): _Row() for target in Target}
+        return saved
+
+    def next_release(self) -> int:
+        self._last_release += 1
+        return self._last_release
+
+    def save_rules(self, rules: RuleSet) -> None:
+        self._rules[rules.digest] = rules.content
+
+    def rules(self, digest: str) -> RuleSet | None:
+        return read_content(self._rules[digest], digest) if digest in self._rules else None
+
+    def events(self, pull_request: int, after: int) -> list[Event]:
+        return [event for event in self._events[pull_request] if event.id > after]

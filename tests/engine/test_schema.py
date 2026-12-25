@@ -243,7 +243,7 @@ def test_each_user_can_do_its_own_work_and_no_other(bank: Bank, user: str, state
     assert code in (NO_SUCH_THING, NO_RIGHT, NOT_DECLARED, 1031), message
 
 
-@pytest.mark.parametrize("user", ["ENGINE", "DESK"])
+@pytest.mark.parametrize("user", ["ENGINE", "DESK", "REGISTRY_APP"])
 def test_a_session_that_went_silent_ends_after_a_minute(bank: Bank, user: str) -> None:
     """And its locks with it. This only looks whether Oracle would, because a test has no minute."""
     limits = bank.query(

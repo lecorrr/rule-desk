@@ -137,6 +137,14 @@ type = "forbidden"
 source_modules = ["ruledesk.desk"]
 forbidden_modules = ["ruledesk.adapters", "httpx", "oracledb"]
 
+[[tool.importlinter.contracts]]
+name = "Nothing about one outside system is known to the adapter of another"
+type = "independence"
+modules = [
+    "ruledesk.adapters.environment",
+    "ruledesk.adapters.registry",
+]
+
 [tool.mutmut]
 # What decides about money, and the tests that need nothing else. A text for people is no logic.
 source_paths = ["src/"]

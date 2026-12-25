@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -11,9 +12,12 @@ import oracledb
 import pytest
 from bank import Bank
 from hypothesis import settings
+from in_memory import Clock, InMemoryRegistry
 
 from ruledesk.adapters.oracle import Database, Login
+from ruledesk.adapters.registry import OracleRegistry
 from ruledesk.adapters.replaying import ReplayingEnvironment
+from ruledesk.ports import Registry
 
 ENV_FILE = Path(__file__).parent.parent / ".env"
 
@@ -112,6 +116,38 @@ def logins(admin: Database) -> dict[str, Login]:
 def replaying(bank: Bank, _replaying: ReplayingEnvironment) -> ReplayingEnvironment:
     """The empty bank database as the desk sees it, with processes for replays."""
     return _replaying
+
+
+@pytest.fixture(scope="session")
+def registry_admin(admin: Database) -> Iterator[Database]:
+    """The administrator again, with the desk's own tables as the current schema."""
+    database = _connect("system", "REGISTRY")
+    yield database
+    database.close()
+
+
+@pytest.fixture(scope="session")
+def registry_login(registry_admin: Database) -> Iterator[Database]:
+    database = _connect("registry_app", "REGISTRY", 4)
+    yield database
+    database.close()
+
+
+@pytest.fixture
+def registry(registry_admin: Database, registry_login: Database) -> OracleRegistry:
+    """An empty registry."""
+    with registry_admin.transaction() as cursor:
+        for table in ("deliveries", "events", "changes", "checks", "rule_sets"):
+            cursor.execute(f"DELETE FROM {table}")
+    return OracleRegistry(registry_login)
+
+
+@pytest.fixture(params=["memory", "oracle"])
+def any_registry(request: pytest.FixtureRequest) -> Registry:
+    if request.param == "memory":
+        return InMemoryRegistry(Clock(datetime.now(UTC)))
+    found: OracleRegistry = request.getfixturevalue("registry")
+    return found
 
 
 @pytest.fixture

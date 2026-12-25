@@ -24,8 +24,10 @@ database() {
     echo "${name}: the tables of ${folder} are up to date"
 }
 
-# The databases do not depend on each other.
+# CHECKS has the tables of both. The databases do not depend on each other.
+# Not with && in between: Bash would go on after a failure inside of the first call.
 database PRODUCTION BANK & jobs=($!)
 database TEST BANK & jobs+=($!)
-database CHECKS BANK & jobs+=($!)
+database REGISTRY REGISTRY & jobs+=($!)
+{ database CHECKS BANK; database CHECKS REGISTRY; } & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job"; done
