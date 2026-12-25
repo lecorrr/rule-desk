@@ -1,12 +1,72 @@
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from samples import POLICY, POLICY_TEXT
 
-from ruledesk.core.policy import Policy
+from ruledesk.core.lint import Ceiling
+from ruledesk.core.model import Action, Decision
+from ruledesk.core.policy import Impact, Policy, percent
 from ruledesk.core.reading import UnreadableError, read_model
+from ruledesk.core.replay import Comparison, Shift, Tally
+
+HALF_A_MILLION = 50_000_000
+
+
+def impact(changed: int = 0, amount: int = 0, documents: int = 10_000, **fields: Any) -> Impact:
+    shift = Shift(
+        before=Decision(Action.REVIEW, "default"),
+        after=Decision(Action.POST, "small"),
+        tally=Tally(count=changed, amount=amount),
+    )
+    forecast = Comparison(documents=Tally(count=documents), shifts=(shift,) if changed else ())
+    same = Ceiling(100, None)
+    return Impact(**{"forecast": forecast, "before": same, "after": same} | fields)
+
+
+def test_people_are_the_same_however_their_logins_are_typed() -> None:
+    assert POLICY.reviewers == {"o.koval", "i.bondar"}
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (impact(), None),
+        (impact(changed=150), None),
+        (impact(changed=151), "1.51% документів, межа 1.5%"),
+        (impact(changed=1, amount=30 * 100_000), None),
+        (impact(changed=1, amount=30 * 100_001), "1 000.01 грн на день, межа 1 000.00"),
+        (
+            impact(documents=999),
+            "замало історії для прогнозу: 999 документів із потрібних 1 000",
+        ),
+        (impact(documents=1_000), None),
+        (impact(documents=0), "замало історії"),
+        (impact(after=Ceiling(HALF_A_MILLION, None)), None),
+        (impact(after=Ceiling(HALF_A_MILLION + 1, None)), "до 500 000.01 грн, межа 500 000.00"),
+        (impact(after=Ceiling(None, None)), "будь-яка сума"),
+        # above the limit, but lower than it was before
+        (impact(before=Ceiling(None, None), after=Ceiling(HALF_A_MILLION + 1, None)), None),
+        (
+            impact(
+                before=Ceiling(HALF_A_MILLION + 2, None), after=Ceiling(HALF_A_MILLION + 1, None)
+            ),
+            None,
+        ),
+        (impact(before=Ceiling(None, None), after=Ceiling(None, None)), None),
+        (impact(policy_changes=True), "policy.yaml"),
+        (impact(is_emergency=True), "поза вікном"),
+    ],
+)
+def test_why_a_risk_officer_is_needed(change: Impact, reason: str | None) -> None:
+    reasons = POLICY.why_high(change)
+    if reason is None:
+        assert reasons == ()
+    else:
+        assert len(reasons) == 1
+        assert reason in reasons[0].replace("\u00a0", " ")
 
 
 def kyiv(text: str) -> datetime:
@@ -63,6 +123,10 @@ windows:
     morning = policy.next_opening(kyiv("2026-12-24T07:00+02:00"))
     assert morning == kyiv("2026-12-24T08:00+02:00")
     assert policy.next_opening(kyiv("2026-12-24T09:00+02:00")) == kyiv("2026-12-24T18:00+02:00")
+
+
+def test_a_part_of_nothing_is_nothing() -> None:
+    assert (percent(0, 0), percent(1, 8)) == (0, 12.5)
 
 
 def test_a_freeze_without_an_end_never_opens() -> None:

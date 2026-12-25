@@ -12,6 +12,7 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, Field, model_validator
 
+from ruledesk.core.lint import Ceiling, is_higher
 from ruledesk.core.model import (
     KYIV,
     WEEKDAYS,
@@ -20,9 +21,14 @@ from ruledesk.core.model import (
     Strict,
     Title,
     Weekdays,
+    money,
     refuse,
 )
+from ruledesk.core.replay import Comparison
+from ruledesk.core.text import documents, number
 
+POLICY_FILE = "policy.yaml"
+POLICY_CHANGES = f"змінює {POLICY_FILE}, тобто самі правила погодження"
 _FAR = timedelta(days=366)
 
 Login = Annotated[str, Field(min_length=1, max_length=100), AfterValidator(str.casefold)]
@@ -90,6 +96,44 @@ class Policy(Strict):
 
     # --- impact
 
+    def why_high(self, impact: Impact) -> tuple[str, ...]:
+        """The reasons why a risk officer has to approve. Empty: a second engineer is enough."""
+        limits, forecast = self.high_impact, impact.forecast
+        reasons = []
+        if impact.is_emergency:
+            reasons.append("термінова зміна: піде в прод поза вікном")
+        if impact.policy_changes:
+            reasons.append(POLICY_CHANGES)
+        if forecast.documents.count < self.replay.documents:
+            reasons.append(
+                f"замало історії для прогнозу: {documents(forecast.documents.count)} "
+                f"із потрібних {number(self.replay.documents)}"
+            )
+        changed = percent(forecast.changed.count, forecast.documents.count)
+        if changed > limits.changed_percent:
+            reasons.append(
+                f"інакше вирішується {changed:.2f}% документів, межа {limits.changed_percent:g}%"
+            )
+        per_day = forecast.newly_posted.amount // self.replay.days
+        if per_day > limits.newly_posted_per_day:
+            reasons.append(
+                f"без людини проходитиме ще {money(per_day)} на день, "
+                f"межа {money(limits.newly_posted_per_day)}"
+            )
+        if is_higher(impact.after.payment, impact.before.payment) and is_higher(
+            impact.after.payment, limits.payment_without_person
+        ):
+            most = (
+                "будь-яка сума"
+                if impact.after.payment is None
+                else f"до {money(impact.after.payment)}"
+            )
+            reasons.append(
+                f"одним платежем без людини зможе пройти {most}, "
+                f"межа {money(limits.payment_without_person)}"
+            )
+        return tuple(reasons)
+
     # --- time
 
     def next_opening(self, now: datetime) -> datetime | None:
@@ -113,3 +157,17 @@ class Policy(Strict):
         for span in sorted(hours, key=lambda span: span.start):
             start, end = (datetime.combine(day, moment, KYIV) for moment in (span.start, span.end))
             yield start.astimezone(UTC), end.astimezone(UTC)
+
+
+class Impact(Strict):
+    """What a change does: to the past month, and at the very most."""
+
+    forecast: Comparison
+    before: Ceiling
+    after: Ceiling
+    policy_changes: bool = False
+    is_emergency: bool = False
+
+
+def percent(part: int, whole: int) -> float:
+    return 100 * part / whole if whole else 0.0
