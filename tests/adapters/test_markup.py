@@ -6,11 +6,13 @@ import html
 import re
 from collections.abc import Callable
 
+import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 from markdown_it import MarkdownIt
 
 from ruledesk.adapters.bitbucket import markdown
+from ruledesk.adapters.jira import wiki_markup
 from ruledesk.core.text import Blocks, Bullets, Heading, Link, Table, one_line, paragraph
 
 # Letters, everything that means something to one of the products, and ends of lines.
@@ -65,3 +67,30 @@ def test_two_lists_in_a_row_stay_two_in_bitbucket() -> None:
         markdown((Bullets(items=("a", "b")), Bullets(items=("c",))))
     )
     assert re.findall(r"<ul>|<li>(.*?)</li>", page) == ["", "a", "b", "", "c"]
+
+
+@_with_known
+@given(TEXTS)
+def test_jira_gets_no_markup_out_of_a_text(text: str) -> None:
+    """Without Jira itself, this shows that nothing is left of what its markup is made of."""
+    marked = wiki_markup((paragraph(text),))
+    assert "\n" not in marked
+    left = re.sub(r"&#\d+;", "", marked)
+    assert not set(left) & set("\\*_+^~{}[]|!?#:;()&@-")
+    assert not re.match(r"(h[1-6]|bq)\.", left)
+    assert html.unescape(marked) == one_line(text)
+
+
+@pytest.mark.parametrize(
+    ("blocks", "expected"),
+    [
+        ((Heading(text="Назва"),), "h3. Назва"),
+        ((paragraph("a ", Link(text="b", url="https://git/7")),), "a [b|https://git/7]"),
+        ((Bullets(items=("a", "b")),), "* a\n* b"),
+        ((Table(header=("a", "b"), rows=(("1", ""),)),), "||a||b||\n|1| |"),
+        ((Table(header=("", ""), rows=(("1", "2"),)),), "|1|2|"),
+        ((paragraph("a"), paragraph("b")), "a\n\nb"),
+    ],
+)
+def test_the_shape_of_wiki_markup(blocks: Blocks, expected: str) -> None:
+    assert wiki_markup(blocks) == expected

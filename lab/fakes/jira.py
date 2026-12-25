@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -16,6 +17,8 @@ STATUSES = (
     *("Завершено", "Повернуто назад", "Зупинено"),
 )
 ISSUE_TYPES = ("Зміна", "Інцидент")
+
+_SEARCH = re.compile(r'project = "(?P<project>[^"]+)" AND labels = "(?P<label>[^"]+)"')
 _LONGEST_TEXT = 32_767
 
 
@@ -55,6 +58,9 @@ class Jira(Product):
         self.route("PUT", issue, self._edit)
         self.route("GET", f"{issue}/transitions", self._list_transitions)
         self.route("POST", f"{issue}/transitions", self._make_transition)
+        self.route("GET", f"{issue}/comment", self._list_comments)
+        self.route("POST", f"{issue}/comment", self._add_comment)
+        self.route("GET", "/rest/api/2/search", self._search)
         self.route("GET", f"/rest/api/2/project/{project}/statuses", lambda _: _WORKFLOWS)
         webhooks = "/rest/jira-webhook/1.0/webhooks"
         self.route_for_admin("GET", webhooks, self._list_webhooks)
@@ -160,7 +166,41 @@ class Jira(Product):
         item = _history_item("status", (before["id"], before["name"]), (after["id"], after["name"]))
         self._add_history(issue, user, [item])
 
+    # --- comments
+
+    def _list_comments(self, request: Request, key: str) -> Any:
+        comments = self.issue(key).comments
+        newest_first = request.query.get("orderBy") == "-created"
+        start = int(request.query.get("startAt", 0))
+        limit = int(request.query.get("maxResults", 1_048_576))
+        found = comments[::-1] if newest_first else comments
+        page = {"startAt": start, "maxResults": limit, "total": len(comments)}
+        return page | {"comments": found[start : start + limit]}
+
+    def _add_comment(self, request: Request, key: str) -> Response:
+        issue, body = self.issue(key), _text(request.json()["body"])
+        if not body.strip():
+            raise ApiError(400, "Comment body can not be empty!")
+        author = self._user_json(request.user)
+        comment = {"id": str(self.new_id()), "author": author, "body": body, "created": _now()}
+        issue.comments.append(comment)
+        self._send_webhook("jira:issue_updated", issue, request.user)
+        return Response(comment, 201)
+
     # --- everything else
+
+    def _search(self, request: Request) -> Any:
+        """The one search that the desk makes."""
+        wanted = _SEARCH.fullmatch(request.query["jql"])
+        if wanted is None:
+            raise ApiError(400, "Error in the JQL Query: the fake knows only one shape")
+        if wanted["project"] != self.project:
+            raise ApiError(400, "The value does not exist for the field 'project'.")
+        found = [issue for issue in self.issues.values() if wanted["label"] in issue.labels]
+        found.reverse()
+        limit = int(request.query.get("maxResults", 50))
+        shown = [{"id": str(issue.id), "key": issue.key} for issue in found[:limit]]
+        return {"startAt": 0, "maxResults": limit, "total": len(found), "issues": shown}
 
     def _list_webhooks(self, _: Request) -> Any:
         return [_webhook_json(webhook) for webhook in self.webhooks.registered.values()]

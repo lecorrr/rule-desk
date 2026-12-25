@@ -10,7 +10,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from ruledesk.core.change import Change, DeliveryState, Rollout, Stage, Target
-from ruledesk.core.flow import InForce, PullRequest
+from ruledesk.core.flow import InForce, Issue, PullRequest
 from ruledesk.core.model import RuleSet
 from ruledesk.core.reading import Files, Problem
 from ruledesk.core.replay import Comparison
@@ -221,3 +221,21 @@ class CodeHost(Protocol):
 
     def comment(self, number: int, blocks: Blocks, known: int | None) -> int:
         """Writes the one comment of the desk, or brings it up to date. Returns its id."""
+
+
+class Tracker(Protocol):
+    """Jira, one project."""
+
+    def issue(self, key: str) -> Issue | None: ...
+
+    def last_entry(self, key: str) -> int:
+        """The number of the latest entry in the history of the issue. 0: it has none."""
+
+    def comment(self, key: str, blocks: Blocks, mark: str) -> None:
+        """Adds a comment, unless the issue has one with this mark already."""
+
+    def move(self, key: str, stage: Stage) -> None:
+        """Brings the issue to the status that belongs to the stage, if one does."""
+
+    def report_incident(self, about: str, title: str, blocks: Blocks, mark: str) -> str:
+        """An issue about a release that was rolled back. Returns its key, also when it exists."""

@@ -6,6 +6,7 @@ the history says who moved it, and its entries are numbered in order.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -14,9 +15,21 @@ from urllib.parse import quote
 from ruledesk.adapters.rest import Rest
 from ruledesk.core.change import Stage
 from ruledesk.core.flow import Issue, IssueApproval
+from ruledesk.core.text import (
+    Block,
+    Blocks,
+    Bullets,
+    Heading,
+    Line,
+    Link,
+    Paragraph,
+    Table,
+    one_line,
+)
 from ruledesk.ports import RejectedError
 
 _API = "/rest/api/2"
+_LATEST_COMMENTS = 100
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +99,13 @@ class Jira:
 
     # --- writing
 
+    def comment(self, key: str, blocks: Blocks, mark: str) -> None:
+        where = f"{_API}/issue/{quote(key, safe='')}/comment"
+        anchor = f"{{anchor:{mark}}}"  # nobody sees it, and a comment has nothing else for this
+        latest = self._rest.get(where, orderBy="-created", maxResults=_LATEST_COMMENTS)
+        if not any(anchor in comment["body"] for comment in latest["comments"]):
+            self._rest.call("POST", where, {"body": f"{anchor}{wiki_markup(blocks)}"})
+
     def move(self, key: str, stage: Stage) -> None:
         wanted = self._project.statuses.get(stage)
         if wanted is None:
@@ -101,3 +121,56 @@ class Jira:
                 f"Jira: {key}: the workflow has no way from «{now}» to «{wanted}»", 409
             )
         self._rest.call("POST", f"{where}/transitions", {"transition": {"id": way}})
+
+    def report_incident(self, about: str, title: str, blocks: Blocks, mark: str) -> str:
+        jql = f'project = "{self._project.key}" AND labels = "{mark}"'
+        found = self._rest.get(f"{_API}/search", jql=jql, fields="key", maxResults=1)["issues"]
+        if found:
+            return str(found[0]["key"])
+        fields = {
+            "project": {"key": self._project.key},
+            "issuetype": {"name": self._project.incident_type},
+            "summary": title[:255],
+            "description": f"{about}\n\n{wiki_markup(blocks)}",
+            "labels": [mark],
+        }
+        return str(self._rest.call("POST", f"{_API}/issue", {"fields": fields})["key"])
+
+
+# --- wiki markup
+
+_SPECIAL = re.compile(r"[\\*_+^~{}\[\]|!?#:;()&@-]")
+_START = re.compile(r"^(h[1-6]|bq)\.")
+
+
+def _escaped(text: str) -> str:
+    """Special characters as entities. A backslash would not do: two of them are a line break."""
+    marked = _SPECIAL.sub(lambda found: f"&#{ord(found.group())};", one_line(text))
+    return _START.sub(r"\1&#46;", marked)
+
+
+def _line(line: Line) -> str:
+    if isinstance(line, Link):
+        return f"[{_escaped(line.text)}|{quote(line.url, safe=':/?&=%#.-_~')}]"
+    return _escaped(line)
+
+
+def _row(cells: tuple[Line, ...], border: str) -> str:
+    return border + border.join(_line(cell) or " " for cell in cells) + border
+
+
+def _block(block: Block) -> str:
+    match block:
+        case Heading():
+            return f"h3. {_escaped(block.text)}"
+        case Paragraph():
+            return "".join(map(_line, block.lines))
+        case Bullets():
+            return "\n".join(f"* {_line(item)}" for item in block.items)
+        case Table():
+            head = [_row(block.header, "||")] if any(block.header) else []
+            return "\n".join([*head, *(_row(row, "|") for row in block.rows)])
+
+
+def wiki_markup(blocks: Blocks) -> str:
+    return "\n\n".join(map(_block, blocks))

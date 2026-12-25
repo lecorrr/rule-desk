@@ -7,6 +7,7 @@ from world import AUTHOR, OFFICER, World
 
 from ruledesk.core.change import Stage
 from ruledesk.core.flow import Issue
+from ruledesk.core.text import Bullets, Table, paragraph
 from ruledesk.ports import RejectedError
 
 
@@ -77,3 +78,30 @@ def test_a_move_to_where_it_is_does_nothing(world: World, name: str) -> None:
     jira.move(key, Stage.CHECKING)  # no status goes with it
     assert jira.last_entry(key) == before
     assert author.status_of(key) == world.workspace.waiting_status
+
+
+def test_a_comment_is_added_once(world: World, name: str) -> None:
+    author, jira = world.person(AUTHOR), world.jira
+    key = author.open_issue(name)
+    blocks = (
+        paragraph("Зміну перевірено: {code}*"),
+        Bullets(items=("одне", "друге")),
+        Table(header=("Було", "Стане"), rows=(("1", "2"),)),
+    )
+    for mark in ("rule-desk-1", "rule-desk-1", "rule-desk-11"):
+        jira.comment(key, blocks, mark)
+    assert len(author.comments_on(key)) == 2
+
+
+def test_an_incident_is_reported_once(world: World, name: str) -> None:
+    author, jira = world.person(AUTHOR), world.jira
+    key = author.open_issue(name)
+    about = (f"Про {key}", f"Повернуто назад {name}", (paragraph("Чому"),), f"rule-desk-{name}")
+    first = jira.report_incident(*about)
+    assert first != key
+    fields = world.rest("Jira").get(f"/rest/api/2/issue/{first}")["fields"]
+    assert (fields["labels"], fields["issuetype"]["name"]) == (
+        [f"rule-desk-{name}"],
+        world.workspace.incident_type,
+    )
+    assert jira.report_incident(*about) == first

@@ -88,6 +88,10 @@ class Person:
         found = self._jira.get(f"/rest/api/2/issue/{issue}", fields="status")
         return str(found["fields"]["status"]["name"])
 
+    def comments_on(self, issue: str) -> list[str]:
+        found = self._jira.get(f"/rest/api/2/issue/{issue}/comment")
+        return [comment["body"] for comment in found["comments"]]
+
     # --- Bitbucket
 
     def propose(self, title: str, branch: str, files: Mapping[str, str]) -> int:
