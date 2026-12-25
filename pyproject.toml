@@ -88,6 +88,7 @@ timeout = 60
 [tool.coverage.run]
 branch = true
 parallel = true
+concurrency = ["thread", "multiprocessing"]
 # Some tests start the real programs and stop them with SIGTERM.
 patch = ["subprocess"]
 sigterm = true

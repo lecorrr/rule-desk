@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Protocol
 
 from ruledesk.core.change import Rollout
 from ruledesk.core.flow import InForce
 from ruledesk.core.model import RuleSet
+from ruledesk.core.replay import Comparison
 from ruledesk.errors import RuleDeskError
 
 
@@ -15,6 +18,16 @@ class SwitchRejectedError(RuleDeskError):
 
 
 # --- the bank
+
+
+@dataclass(frozen=True, slots=True)
+class Span:
+    """The documents that were decided under one switch."""
+
+    decided: int
+    first_day: date | None
+    """In Kyiv, of the oldest of them."""
+    first_submitted: datetime | None
 
 
 class RuleStore(Protocol):
@@ -35,3 +48,32 @@ class RuleStore(Protocol):
 
     def roll_back(self, release: int, rules: RuleSet, expected: str, reason: str) -> Rollout:
         """Puts `rules` in force again, which the release had replaced. Its own are `expected`."""
+
+
+@dataclass(frozen=True, slots=True)
+class Replay:
+    """Which documents to decide again, and by which rules."""
+
+    first: date
+    last: date
+    """Whole days in Kyiv, both included."""
+    before: RuleSet
+    after: RuleSet | None = None
+    """None: compare `before` with what was really decided."""
+    only_switch: int | None = None
+    """Count only the documents that were decided under this switch."""
+
+
+class Environment(RuleStore, Protocol):
+    """A database of the bank, test or production, with the documents that were decided there."""
+
+    def span(self, switch: int) -> Span: ...
+
+    def oldest_waiting(self) -> datetime | None:
+        """When the oldest document without a decision was submitted."""
+
+    def now(self) -> datetime:
+        """The clock by which decisions and switches are dated."""
+
+    def replay(self, what: Replay) -> Comparison:
+        """See `core.replay.compare`."""

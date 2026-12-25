@@ -16,7 +16,7 @@ from ruledesk.core.deciding import Case, Posted
 from ruledesk.core.flow import InForce
 from ruledesk.core.model import Action, Decision, Document, Facts, RuleSet, read_content
 from ruledesk.core.replay import PastDecision
-from ruledesk.ports import SwitchRejectedError
+from ruledesk.ports import Span, SwitchRejectedError
 
 _ROWS_AT_ONCE = 5_000
 _REFUSALS = (20101, 20102, 20103)
@@ -132,6 +132,33 @@ class OracleEnvironment:
             )
             for row in cursor:
                 yield _past(row)
+
+    def span(self, switch: int) -> Span:
+        with self._database.transaction() as cursor:
+            cursor.execute(
+                """
+                SELECT COUNT(*), MIN(c.kyiv_day), MIN(SYS_EXTRACT_UTC(d.submitted_at))
+                FROM decisions c
+                JOIN documents d ON d.id = c.document_id
+                WHERE c.switch_no = :switch
+                """,
+                switch=switch,
+            )
+            decided, first_day, first_submitted = cursor.fetchone()
+            return Span(decided, first_day and first_day.date(), first_submitted)
+
+    def oldest_waiting(self) -> datetime | None:
+        """When the oldest document without a decision was submitted."""
+        with self._database.transaction() as cursor:
+            cursor.execute(
+                """
+                SELECT MIN(SYS_EXTRACT_UTC(submitted_at))
+                FROM documents
+                WHERE CASE status WHEN 'waiting' THEN client_code END IS NOT NULL
+                """
+            )
+            (oldest,) = cursor.fetchone()
+            return oldest  # type: ignore[no-any-return]  # the driver has no types for rows
 
     def now(self) -> datetime:
         """The clock by which decisions and switches are dated."""

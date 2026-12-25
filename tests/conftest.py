@@ -13,6 +13,7 @@ from bank import Bank
 from hypothesis import settings
 
 from ruledesk.adapters.oracle import Database, Login
+from ruledesk.adapters.replaying import ReplayingEnvironment
 
 ENV_FILE = Path(__file__).parent.parent / ".env"
 
@@ -91,6 +92,13 @@ def bank(_bank_users: Bank) -> Bank:
 
 
 @pytest.fixture(scope="session")
+def _replaying(admin: Database) -> Iterator[ReplayingEnvironment]:
+    environment = ReplayingEnvironment(_login("desk", "BANK"), processes=2)
+    yield environment
+    environment.close()
+
+
+@pytest.fixture(scope="session")
 def logins(admin: Database) -> dict[str, Login]:
     """How the programs log in, for tests that start them."""
     return {
@@ -98,6 +106,12 @@ def logins(admin: Database) -> dict[str, Login]:
         "engine": _login("engine", "BANK"),
         "registry": _login("registry_app", "REGISTRY"),
     }
+
+
+@pytest.fixture
+def replaying(bank: Bank, _replaying: ReplayingEnvironment) -> ReplayingEnvironment:
+    """The empty bank database as the desk sees it, with processes for replays."""
+    return _replaying
 
 
 @pytest.fixture

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import oracledb
@@ -104,6 +104,18 @@ def test_content_that_was_changed_is_not_read(bank: Bank) -> None:
 
 
 # --- moments
+
+
+def test_a_moment_is_the_same_whatever_zone_it_was_written_in(bank: Bank) -> None:
+    bank.start(FIRST)
+    bank.send([recent(bank.environment)])
+    with bank.admin.transaction() as cursor:
+        cursor.execute("ALTER SESSION SET TIME_ZONE = 'Europe/Kyiv'")
+        try:
+            cursor.execute("UPDATE documents SET submitted_at = TIMESTAMP '2026-10-14 12:00:00'")
+        finally:
+            cursor.execute("ALTER SESSION SET TIME_ZONE = '+00:00'")
+    assert bank.environment.oldest_waiting() == datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
 
 
 def test_the_adapter_refuses_what_the_driver_would_get_wrong(bank: Bank) -> None:

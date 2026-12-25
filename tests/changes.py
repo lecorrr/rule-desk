@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from samples import NOON, POLICY, case, rule, rule_set
+from samples import NOON, POLICY, case, rule, rule_set, tax_ids
 
 from ruledesk.core.change import Approval, Change, Check, Release, Role, Rollout, Stage, Subject
 from ruledesk.core.deciding import Decider, Posted
@@ -25,6 +25,10 @@ def impact() -> Impact:
     forecast = compare(history, {1: before}, before, after)
     return Impact(forecast=forecast, before=ceiling(OLD), after=ceiling(NEW))
 
+
+LONG_LIST = {"stop": tax_ids(*(f"{number:08d}" for number in range(5_000)))}
+LONG_RULES = rule_set(rule("stop", "reject", payee={"in_list": "stop"}), lists=LONG_LIST)
+"""More than 32,767 bytes. From there on Oracle takes a text in some places and not in others."""
 
 CHECK = Check(
     subject=SUBJECT,
