@@ -109,6 +109,56 @@ TREASURY = "kind: tax_id\ntitle: Казначейство\nentries: ['99000001']
 FILES = {"rules.yaml": RULES, "lists/treasury.yaml": TREASURY, "README.md": "# Правила"}
 
 
+_REPOSITORY_POLICY = """\
+reviewers: [o.koval, i.bondar]
+risk_officers: [n.shevchuk]
+replay: {days: 3, documents: 6}
+high_impact:
+  changed_percent: 60
+  newly_posted_per_day: 100 000.00
+  payment_without_person: 10 000.00
+windows:
+  - {days: [mon, tue, wed, thu, fri], hours: 10:00-16:00}
+test: {documents: 3}
+watch: {minutes: 60, documents: 3, slack_percent: 0, slack_documents: 1, waiting_minutes: 30}
+"""
+_REPOSITORY_CASES = f"""\
+cases:
+  - title: Найменша сума проходить без людини
+    document:
+      client: "11111111"
+      payee_iban: {iban(1)}
+      payee_tax_id: "22222222"
+      amount: 1.00
+      purpose: Оплата за папір
+      submitted: 2026-10-14 11:20
+    expect: {{action: post, rule: small}}
+"""
+
+
+def rules_file(limit: str = "1 000.00") -> str:
+    return f"""\
+rules:
+  - id: small
+    title: Невеликі суми
+    action: post
+    when:
+      amount: {{at_most: {limit}}}
+default: {{action: review, title: Дивиться людина}}
+"""
+
+
+def repository(limit: str = "1 000.00") -> dict[str, str]:
+    return {
+        "rules.yaml": rules_file(limit),
+        "cases.yaml": _REPOSITORY_CASES,
+        "policy.yaml": _REPOSITORY_POLICY,
+    }
+
+
+REPOSITORY = repository()
+
+
 # --- strategies over a small world, so that rules and documents often meet
 
 _CLIENTS = ("11111111", "11111112", "11111113")
