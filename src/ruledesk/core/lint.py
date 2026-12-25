@@ -7,7 +7,7 @@ it, and the ceiling holds for every document there could be.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -161,3 +161,64 @@ def dead_rules(rules: RuleSet) -> list[DeadRule]:
         else:
             earlier.append((rule.id, rule.action, conds))
     return found
+
+
+# --- how much could pass
+
+
+@dataclass(frozen=True, slots=True)
+class Ceiling:
+    """The most that could be posted without a person, in kopiykas. None is no limit at all."""
+
+    payment: int | None
+    """In one payment."""
+    client_day: int | None
+    """To one client in one day, however many payments that is."""
+
+
+def ceiling(rules: RuleSet) -> Ceiling:
+    dead = {rule.rule_id for rule in dead_rules(rules)}
+    live = [(rule.action, conditions_of(rule.when)) for rule in rules.rules if rule.id not in dead]
+    payments: list[int | None] = [0]
+    days: list[int | None] = [0]
+    for index, (action, conds) in enumerate(live):
+        if action is not Action.POST:
+            continue
+        stops = [other for earlier, other in live[:index] if earlier is not Action.POST]
+        payments.append(_cap(conds, stops, rules.lists, ("amount", "today.total")))
+        days.append(_cap(conds, stops, rules.lists, ("today.total",)))
+    return Ceiling(_highest(payments), _highest(days))
+
+
+_LIMITS = {
+    "amount": ("amount.at_most", "amount.over"),
+    "today.total": ("today.total_at_most", "today.total_over"),
+}
+
+
+def _cap(
+    conds: Conds, stops: Sequence[Conds], lists: Lists, measures: tuple[str, ...]
+) -> int | None:
+    """The limit under which a posting rule works: its own, or that of a rule before it which stops
+    everything larger that this rule could match."""
+    caps = []
+    for at_most, over in (_LIMITS[measure] for measure in measures):
+        if at_most in conds:
+            caps.append(conds[at_most])
+        for stop in stops:
+            rest = {name: value for name, value in stop.items() if name != over}
+            if over in stop and _all_follow(rest, conds, lists):
+                caps.append(stop[over])
+    return min(caps, default=None)
+
+
+def _highest(caps: list[int | None]) -> int | None:
+    known = [cap for cap in caps if cap is not None]
+    return max(known) if len(known) == len(caps) else None
+
+
+def is_higher(after: int | None, before: int | None) -> bool:
+    """Whether one ceiling is above another, where None is no limit."""
+    if before is None:
+        return False
+    return after is None or after > before

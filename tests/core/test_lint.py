@@ -5,8 +5,8 @@ from hypothesis import given
 from samples import CASES, POSTED, RULE_SETS, condition_names, rule, rule_set, tax_ids
 
 from ruledesk.core.deciding import Case, Decider, Posted
-from ruledesk.core.lint import FOLLOWS, DeadRule, dead_rules
-from ruledesk.core.model import RuleSet
+from ruledesk.core.lint import FOLLOWS, Ceiling, DeadRule, ceiling, dead_rules, is_higher
+from ruledesk.core.model import Action, RuleSet
 
 LISTS = {
     "small": tax_ids("22222221"),
@@ -20,6 +20,14 @@ LISTS = {
 def test_a_dead_rule_never_decides(rules: RuleSet, case: Case, posted: Posted) -> None:
     decision = Decider(rules).decide(case, posted)
     assert decision.rule_id not in {rule.rule_id for rule in dead_rules(rules)}
+
+
+@given(RULE_SETS, CASES, POSTED)
+def test_nothing_above_the_ceiling_is_posted(rules: RuleSet, case: Case, posted: Posted) -> None:
+    if Decider(rules).decide(case, posted).action is Action.POST:
+        most = ceiling(rules)
+        assert most.payment is None or case.document.amount <= most.payment
+        assert most.client_day is None or posted.total + case.document.amount <= most.client_day
 
 
 def test_the_lint_knows_every_condition() -> None:
@@ -123,3 +131,63 @@ def test_a_dead_rule_hides_nothing_itself() -> None:
         lists=LISTS,
     )
     assert [dead.taken_by for dead in dead_rules(rules)] == [None, None]
+
+
+@pytest.mark.parametrize(
+    ("rules", "expected"),
+    [
+        ([rule("a", "review", amount={"over": "1.00"})], Ceiling(0, 0)),
+        ([rule("a", channel=["web"])], Ceiling(None, None)),
+        ([rule("a", amount={"at_most": "100.00"})], Ceiling(10_000, None)),
+        ([rule("a", today={"total_at_most": "100.00"})], Ceiling(10_000, 10_000)),
+        (  # a larger amount never reaches the rule that posts
+            [rule("stop", "review", amount={"over": "500.00"}), rule("a", channel=["web"])],
+            Ceiling(50_000, None),
+        ),
+        (  # this stop is for one channel only, the other one has no limit
+            [
+                rule("stop", "review", amount={"over": "500.00"}, channel=["api"]),
+                rule("a", weekday=["mon"]),
+            ],
+            Ceiling(None, None),
+        ),
+        (
+            [
+                rule("stop", "reject", today={"total_over": "900.00"}),
+                rule("a", amount={"at_most": "100.00"}),
+                rule("b", amount={"at_most": "300.00"}, channel=["api"]),
+            ],
+            Ceiling(30_000, 90_000),
+        ),
+        (  # this stop is for some clients, and the rule that posts is for fewer of them
+            [
+                rule("stop", "review", amount={"over": "500.00"}, client={"in_list": "large"}),
+                rule("a", client={"in_list": "small"}),
+            ],
+            Ceiling(50_000, None),
+        ),
+        (
+            [
+                rule("stop", "review", amount={"over": "500.00"}, client={"in_list": "small"}),
+                rule("a", client={"in_list": "large"}),
+            ],
+            Ceiling(None, None),
+        ),
+        (  # a rule that posts does not stop anything
+            [rule("a", amount={"over": "500.00"}), rule("b", channel=["web"])],
+            Ceiling(None, None),
+        ),
+    ],
+)
+def test_the_most_that_can_pass_without_a_person(
+    rules: list[dict[str, Any]], expected: Ceiling
+) -> None:
+    assert ceiling(rule_set(*rules, lists=LISTS)) == expected
+
+
+def test_no_limit_is_higher_than_any() -> None:
+    assert is_higher(None, 5)
+    assert is_higher(6, 5)
+    assert not is_higher(5, 5)
+    assert not is_higher(None, None)
+    assert not is_higher(5, None)
