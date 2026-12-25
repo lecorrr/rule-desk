@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 import pytest
 from bank import Bank, recent
-from changes import NEW
+from changes import NEW, OLD, change
 from samples import iban, repository
 from world import ADMIN, AUTHOR, DESK, World, fake_world
 
@@ -30,6 +30,7 @@ from lab.fakes.web import serve
 from ruledesk.adapters.oracle import Login
 from ruledesk.adapters.registry import OracleRegistry
 from ruledesk.cli import main
+from ruledesk.core.change import Stage
 from ruledesk.desk.service import Desk
 from ruledesk.engine_program import main as engine_main
 
@@ -216,6 +217,34 @@ def test_bootstrap_can_be_repeated_and_overwrites_nothing(
 # --- questions
 
 
+def test_status_shows_the_rules_in_force_and_the_changes_under_way(
+    desk: pytest.MonkeyPatch,
+    bank: Bank,
+    registry: OracleRegistry,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    bank.start(OLD)
+    registry.save(change(Stage.TEST), "щось", None)
+    assert main(["status"]) == 0
+    output = capsys.readouterr().out
+    assert OLD.digest[:12] in output
+    assert "RULE-7 Підняти ліміт" in output
+
+
+def test_why_explains_a_decision(
+    desk: pytest.MonkeyPatch, bank: Bank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bank.start(NEW)
+    ids = bank.send([recent(bank.environment), recent(bank.environment, amount=600_000)])
+    assert main(["why", str(ids[0])]) == 1
+    assert f"рішення про документ {ids[0]} немає" in capsys.readouterr().err
+    bank.engine().run_once()
+    assert main(["why", str(ids[0])]) == 0
+    assert "Правило small" in capsys.readouterr().out
+    assert main(["why", str(ids[1]), "--test"]) == 0
+    assert "Дивиться людина" in capsys.readouterr().out
+
+
 def test_check_needs_nothing_but_the_files(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -267,6 +296,15 @@ def test_a_desk_that_fails_logs_why_and_ends(
     last = json.loads("".join(capsys.readouterr()).splitlines()[-1])
     assert (last["level"], last["message"]) == ("error", "the desk stops")
     assert "ZeroDivisionError: a bug" in str(last)
+
+
+def test_wrong_settings_are_named_all_at_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["status"]) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("rule-desk: RULE_DESK_PRODUCTION: ")
+    assert "RULE_DESK_JIRA: " in error
 
 
 def test_an_unexpected_error_keeps_its_traceback(

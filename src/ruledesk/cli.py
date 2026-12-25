@@ -14,10 +14,12 @@ import oracledb
 from ruledesk import __version__, logs, wiring
 from ruledesk.adapters.terminal import plain
 from ruledesk.core import answers
+from ruledesk.core.change import BEFORE_MERGE, UNDER_WAY
 from ruledesk.core.inspecting import inspect, is_ours
 from ruledesk.core.reading import Files
 from ruledesk.core.text import Blocks
 from ruledesk.desk import operating
+from ruledesk.desk.deploying import find_drift
 from ruledesk.desk.operating import CommandError
 from ruledesk.desk.webhooks import webhooks_app
 from ruledesk.errors import RuleDeskError
@@ -25,6 +27,7 @@ from ruledesk.ports import RuleStore
 from ruledesk.serving import HttpServer, ops_app, stop_on_signal
 from ruledesk.settings import (
     DeskSettings,
+    ProductionSettings,
     SettingsError,
     SetupSettings,
     load,
@@ -63,6 +66,10 @@ def _parser() -> argparse.ArgumentParser:
         return added
 
     add("run", _run, "працювати, доки не зупинять")
+    add("status", _status, "які правила діють і що в дорозі")
+    why = add("why", _why, "чому документ вирішено саме так")
+    why.add_argument("document", type=int, metavar="документ")
+    why.add_argument("--test", action="store_true", help="документ тестового середовища")
     check = add("check", _check, "перевірити файли правил у теці, без мережі й баз")
     check.add_argument("folder", type=Path, metavar="тека")
     add("bootstrap", _bootstrap, "ввести в дію перші правила там, де їх ще немає")
@@ -112,8 +119,37 @@ def _run(_: Namespace) -> int:
 # --- what a person asks
 
 
+def _status(_: Namespace) -> int:
+    settings = load(DeskSettings, allowed=SetupSettings)
+    with (
+        wiring.environment(settings.test.login) as test,
+        wiring.environment(settings.production.login) as production,
+        wiring.registry(settings) as registry,
+    ):
+        drift = find_drift(registry, production)
+        warning = () if drift is None else (answers.drift(drift),)
+        changes = answers.under_way(registry.changes(BEFORE_MERGE | UNDER_WAY))
+        _print(plain((*_rules_in_force(test, production), *warning, *changes)))
+    return 0
+
+
 def _rules_in_force(test: RuleStore, production: RuleStore) -> Blocks:
     return answers.in_force({"прод": production.in_force(), "тест": test.in_force()})
+
+
+def _why(args: Namespace) -> int:
+    if args.test:
+        login = load(DeskSettings, allowed=SetupSettings).test.login
+    else:
+        login = load(ProductionSettings, allowed=SetupSettings).production.login
+    with wiring.environment(login) as environment:
+        found = environment.decided(args.document)
+        if found is None:
+            raise CommandError(f"рішення про документ {args.document} немає")
+        rules = environment.rules(found.digest)
+    origin = f"реліз №{found.release}" if found.release else f"перемикання №{found.past.switch}"
+    _print(plain(answers.explain(found.past, found.posted, rules, origin)))
+    return 0
 
 
 def _check(args: Namespace) -> int:
