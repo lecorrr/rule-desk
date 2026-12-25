@@ -44,6 +44,8 @@ class PullRequest:
     """Everybody who has a commit in it, and the author."""
     head: str
     main: str
+    goes_to_main: bool
+    """Whoever opened it can redirect it to another branch until it is merged."""
     is_open: bool
     merge_commit: str | None
     """None while it is open, and when it was declined."""
@@ -157,6 +159,8 @@ def review(
     """The next step of a change that has no release yet. Without a pull request: it was deleted."""
     if pull_request is None:
         return MoveTo(Stage.DECLINED, ("пул-реквест видалено",))
+    if not pull_request.goes_to_main:
+        return MoveTo(Stage.DECLINED, ("пул-реквест іде не в основну гілку",))
     if not pull_request.is_open and pull_request.merge_commit is None:
         return MoveTo(Stage.DECLINED, ("пул-реквест відхилено",))
     if pull_request.is_open:

@@ -30,6 +30,7 @@ def test_an_open_pull_request(world: World, name: str) -> None:
     assert found.authors == {AUTHOR}
     assert (found.head, found.main) == (author.head(name), before)
     assert found.is_open
+    assert found.goes_to_main
     assert found.merge_commit is None
     assert found.approved_by == frozenset()
 
@@ -104,6 +105,15 @@ def test_a_new_title(world: World, name: str) -> None:
     number = author.propose(name, name, {"rules.yaml": f"# {name}\n"})
     author.rename(number, f"RULE-2 {name}")
     assert read(bitbucket, number).title == f"RULE-2 {name}"
+
+
+def test_a_pull_request_can_go_to_another_branch(world: World, name: str) -> None:
+    author, bitbucket = world.person(AUTHOR), world.bitbucket
+    number = author.propose(name, name, {"rules.yaml": f"# {name}\n"})
+    author.commit(f"{name}-side", {"rules.yaml": f"# {name}, beside\n"}, name, start="main")
+    author.redirect(number, f"{name}-side")
+    assert number not in bitbucket.open_pull_requests()
+    assert not read(bitbucket, number).goes_to_main
 
 
 def _shown(world: World, commit: str) -> tuple[str, int]:

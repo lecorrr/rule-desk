@@ -6,6 +6,7 @@ import hashlib
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 MAIN = "refs/heads/main"
 
@@ -84,3 +85,8 @@ class Repository:
             if content is not None:
                 merged[path] = content
         return merged
+
+
+def ref_json(branch: str, commit: str) -> dict[str, Any]:
+    name = branch.removeprefix("refs/heads/")
+    return {"id": branch, "displayId": name, "latestCommit": commit, "type": "BRANCH"}

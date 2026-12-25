@@ -96,7 +96,7 @@ def test_a_merge_without_a_commit_is_not_guessed() -> None:
             return last | {"values": [{"id": "b" * 40, "committer": person["user"]}]}
         return {
             "id": 7, "title": "RULE-1", "state": "MERGED", "author": person, "reviewers": [],
-            "fromRef": {"latestCommit": "a" * 40}, "toRef": {"latestCommit": "b" * 40},
+            "fromRef": {"latestCommit": "a" * 40}, "toRef": {"id": "refs/heads/main"},
         }  # fmt: skip
 
     with pytest.raises(RejectedError, match="7 is merged, and Bitbucket has no commit"):

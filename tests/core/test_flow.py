@@ -37,6 +37,7 @@ OPEN = PullRequest(
     authors=frozenset({"i.bondar", "guest"}),
     head="head",
     main="main",
+    goes_to_main=True,
     is_open=True,
     merge_commit=None,
     approved_by=frozenset(),
@@ -190,6 +191,9 @@ def test_one_person_with_two_hats_counts_once() -> None:
 def test_a_pull_request_that_is_gone_is_the_end() -> None:
     declined = replace(OPEN, is_open=False)
     assert step(declined, check=None) == MoveTo(Stage.DECLINED, ("пул-реквест відхилено",))
+    for elsewhere in (replace(OPEN, goes_to_main=False), replace(MERGED, goes_to_main=False)):
+        found = step(elsewhere, stage=Stage.APPROVED)
+        assert found == MoveTo(Stage.DECLINED, ("пул-реквест іде не в основну гілку",))
     deleted = review(change(Stage.APPROVAL), None, None, "old", None)
     assert deleted == MoveTo(Stage.DECLINED, ("пул-реквест видалено",))
 

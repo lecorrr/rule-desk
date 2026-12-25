@@ -84,6 +84,7 @@ class Bitbucket:
             authors=frozenset({author, *_committers(commits), *_pushers(activities)}),
             head=head,
             main=main,
+            goes_to_main=found["toRef"]["id"] == self._main,
             is_open=found["state"] == "OPEN",
             merge_commit=merges[0] if merges else None,
             approved_by=frozenset(

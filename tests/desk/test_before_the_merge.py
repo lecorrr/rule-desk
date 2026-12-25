@@ -230,6 +230,21 @@ def test_a_change_of_text_ends_with_its_merge(harness: Harness) -> None:
 # --- other ends
 
 
+def test_a_merge_into_another_branch_is_no_release(harness: Harness) -> None:
+    """Approved for the main branch, and redirected afterwards: the main branch never gets it."""
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.APPROVED)
+    author = harness.person("i.bondar")
+    author.commit("side", {"rules.yaml": "# elsewhere\n"}, "side", start="main")
+    author.redirect(number, "side")
+    harness.run()
+    assert harness.stage(number) is Stage.DECLINED
+    assert harness.change(number).release is None
+    author.redirect(number, "main")
+    harness.run()
+    assert harness.stage(number) is Stage.APPROVED, "and back again"
+
+
 def test_a_merge_past_the_desk_does_not_reach_the_bank(harness: Harness) -> None:
     """An administrator can merge whatever the builds say."""
     number = harness.propose(repository("2 000.00"))

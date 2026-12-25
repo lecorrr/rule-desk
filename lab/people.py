@@ -175,6 +175,13 @@ class Person:
         body = {"title": title, "version": found["version"], "reviewers": found["reviewers"]}
         self._bitbucket.call("PUT", f"{self._repository}/pull-requests/{number}", body)
 
+    def redirect(self, number: int, branch: str) -> None:
+        """The pull request goes to another branch from now on."""
+        found = self._pull_request(number)
+        body = {key: found[key] for key in ("title", "version", "reviewers")}
+        body["toRef"] = {"id": f"refs/heads/{branch}"}
+        self._bitbucket.call("PUT", f"{self._repository}/pull-requests/{number}", body)
+
     def merge(self, number: int) -> str:
         """Returns the merge commit."""
         self._finish(number, "merge")

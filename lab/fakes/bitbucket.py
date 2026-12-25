@@ -7,7 +7,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from lab.fakes.repository import MAIN, Commit, ConflictError, Files, Repository, now_ms
+from lab.fakes.repository import MAIN, Commit, ConflictError, Files, Repository, now_ms, ref_json
 from lab.fakes.web import ApiError, Endpoint, Product, Request, Response, Values
 from lab.fakes.webhooks import Sender, Webhook, discard
 
@@ -41,6 +41,7 @@ class PullRequest:
     """The latest first."""
     comments: dict[int, Comment] = field(default_factory=dict)
     merge_commit: str | None = None
+    target: str = MAIN
 
 
 class Bitbucket(Product):
@@ -132,13 +133,13 @@ class Bitbucket(Product):
         is_new = branch not in self.git.branches
         commit = self.git.commit(branch, files, message, user, *parents)
         for pr in self.pull_requests.values():
-            if pr.state == "OPEN" and branch in (pr.branch, MAIN):
+            if pr.state == "OPEN" and branch in (pr.branch, pr.target):
                 self._rescope(pr, user, is_new_branch=is_new)
         self.webhooks.send("repo:refs_changed", {"actor": self._user_json(user)})
         return commit
 
     def _rescope(self, pr: PullRequest, user: str, *, is_new_branch: bool) -> None:
-        head, base = self.git.branches[pr.branch], self.git.branches[MAIN]
+        head, base = self.git.branches[pr.branch], self.git.branches[pr.target]
         hashes = {
             "fromHash": head, "previousFromHash": pr.head,
             "toHash": base, "previousToHash": pr.base,
@@ -206,20 +207,25 @@ class Bitbucket(Product):
         self.webhooks.send(event, payload)
 
     def _list_pull_requests(self, request: Request) -> Any:
-        state = request.query.get("state", "OPEN")
-        found = [pr for pr in self.pull_requests.values() if state in (pr.state, "ALL")]
+        state, target = request.query.get("state", "OPEN"), request.query.get("at")
+        found = [
+            pr
+            for pr in self.pull_requests.values()
+            if state in (pr.state, "ALL") and target in (pr.target, None)
+        ]
         return _page(request, map(self._pr_json, reversed(found)))
 
     def _open(self, request: Request) -> Any:
         body = request.json()
-        branch, main = body["fromRef"]["id"], body["toRef"]["id"]
-        head, base = self._resolve(branch), self._resolve(main)
+        branch, target = body["fromRef"]["id"], body["toRef"]["id"]
+        head, base = self._resolve(branch), self._resolve(target)
         if any(pr.state == "OPEN" and pr.branch == branch for pr in self.pull_requests.values()):
             raise ApiError(409, "Only one pull request may be open for a given source branch")
         if not self.git.log(head, since=base):
-            raise ApiError(409, f"{main} is already up-to-date with branch {branch}")
+            raise ApiError(409, f"{target} is already up-to-date with branch {branch}")
         number = max(self.pull_requests, default=0) + 1
         pr = PullRequest(number, body["title"], request.user, branch, head, base, now_ms())
+        pr.target = target
         for reviewer in body.get("reviewers", ()):
             pr.reviews[reviewer["user"]["name"]] = ("UNAPPROVED", "")
         self.pull_requests[number] = pr
@@ -231,6 +237,7 @@ class Bitbucket(Product):
         pr, body = self.pull_request(number), request.json()
         _require_version(pr, body.get("version"))
         pr.title = body.get("title", pr.title)
+        pr.target = body.get("toRef", {}).get("id", pr.target)
         pr.version += 1
         self._send_webhook("pr:modified", pr, request.user)
         return self._pr_json(pr)
@@ -281,15 +288,15 @@ class Bitbucket(Product):
         return self._pr_json(self.merge(pr, request.user))
 
     def merge(self, pr: PullRequest, user: str) -> PullRequest:
-        main = self.git.branches[MAIN]
+        base = self.git.branches[pr.target]
         try:
-            files = self.git.merge(pr.head, main)
+            files = self.git.merge(pr.head, base)
         except ConflictError as error:
             text = f"The pull request has a conflict in {error}"
             raise ApiError(409, text, conflicted=True) from error
         pr.state = "MERGED"
         title = f"Merge pull request #{pr.id}: {pr.title}"
-        commit = self.commit(MAIN, files, title, user, main, pr.head)
+        commit = self.commit(pr.target, files, title, user, base, pr.head)
         pr.merge_commit = commit.id
         pr.version += 1
         about = {"id": commit.id, "displayId": commit.id[:11]}
@@ -449,7 +456,7 @@ class Bitbucket(Product):
             "id": pr.id, "version": pr.version, "title": pr.title,
             "state": pr.state, "open": is_open, "closed": not is_open, "draft": False,
             "createdDate": pr.at, "updatedDate": now_ms(), "locked": False,
-            "fromRef": _ref_json(pr.branch, pr.head), "toRef": _ref_json(MAIN, pr.base),
+            "fromRef": ref_json(pr.branch, pr.head), "toRef": ref_json(pr.target, pr.base),
             "author": self._participant_json(pr, pr.author, "AUTHOR"),
             "reviewers": [self._participant_json(pr, login, "REVIEWER") for login in pr.reviews],
             "participants": [],
@@ -474,11 +481,6 @@ def _comment_text(request: Request) -> str:
     if not 0 < len(text) <= 32_768:
         raise ApiError(400, "A comment has from 1 to 32768 characters")
     return text
-
-
-def _ref_json(branch: str, commit: str) -> dict[str, Any]:
-    name = branch.removeprefix("refs/heads/")
-    return {"id": branch, "displayId": name, "latestCommit": commit, "type": "BRANCH"}
 
 
 def _webhook_json(webhook: Webhook) -> Mapping[str, Any]:
