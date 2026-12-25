@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The same command as on a laptop.
+  # The same command as on a laptop. Oracle comes from the same Compose file.
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -24,6 +24,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: 0.11.32
+      - run: make databases
       - run: make check
       - run: make audit
 

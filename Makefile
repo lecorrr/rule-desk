@@ -1,4 +1,4 @@
-# One entry point for the checks. The pipeline calls the same targets.
+# One entry point for the checks and the lab. The pipeline calls the same targets.
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 .DEFAULT_GOAL := help
@@ -8,26 +8,43 @@ unexport PYTHONPATH
 
 RUN := uv run --locked
 
-.PHONY: help format lint long test check mutants audit
+.PHONY: help env databases down clean format lint long test check mutants audit
 
 help: ## List the targets
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-11s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+
+# --- the lab
+
+env: ## Write .env, or add to it what is missing
+	@scripts/env.sh
+
+databases: env ## Oracle with its users and tables: all that the tests need
+	scripts/databases.sh
+
+down: ## Stop the lab and keep its data
+	docker compose down
+
+clean: ## Stop the lab and DELETE its data
+	docker compose down --volumes
+
+# --- the code
 
 format: ## Format, and fix what the linter can fix
 	$(RUN) ruff format .
 	$(RUN) ruff check --fix .
 
-lint: ## Without running it: format, lint, import rules, types
+lint: ## Everything that needs no database: format, lint, import rules, types, shell scripts
 	$(RUN) ruff format --check .
 	$(RUN) ruff check .
 	$(RUN) lint-imports
 	$(RUN) mypy
+	$(RUN) shellcheck scripts/*.sh db/setup/*.sh
 
 long: ## Files of more than 500 lines, which do several jobs. There are none
 	@git ls-files 'src/*.py' 'lab/*.py' 'tests/*.py' | xargs wc --lines \
 		| awk '$$2 != "total" && $$1 > 500 {print $$2, $$1; long = 1} END {exit long}'
 
-test: ## The tests, with the floor for coverage
+test: ## The tests, with the floor for coverage. Those on Oracle need `make databases`
 	$(RUN) coverage erase
 	$(RUN) coverage run -m pytest
 	$(RUN) coverage combine --quiet

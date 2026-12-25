@@ -1,0 +1,71 @@
+# Oracle for the tests and the lab. Nothing listens beyond this machine.
+name: rule-desk
+
+# A small network of its own. With many projects on one machine Docker runs out of the large ones that it
+# gives away by default.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${SUBNET:-198.18.85.0/26}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  # One Oracle for the lab, with a database for each part. In a bank these are four servers.
+  # production and test: the bank. registry: what the desk remembers. checks: both, for the test suite.
+  oracle:
+    image: gvenzl/oracle-free:23.26.4-slim-faststart@sha256:cebd977833411a42170777d8e9ccf616a028a2bb137ae96498354ab6c7510268
+    restart: unless-stopped
+    environment:
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD:?run "make env" first}
+      ORACLE_DATABASE: PRODUCTION,TEST,REGISTRY,CHECKS
+      ENGINE_PASSWORD: ${ENGINE_PASSWORD}
+      DESK_PASSWORD: ${DESK_PASSWORD}
+      BANK_APP_PASSWORD: ${BANK_APP_PASSWORD}
+      REGISTRY_PASSWORD: ${REGISTRY_PASSWORD}
+    ports:
+      - 127.0.0.1:${ORACLE_PORT:-15210}:1521
+    volumes:
+      - oracle-data:/opt/oracle/oradata
+      - ./db/setup:/setup:ro
+    # Oracle Free uses 2 GB for its memory areas. The rest is for sessions.
+    mem_limit: 4g
+    stop_grace_period: 1m
+    healthcheck:
+      test: [CMD, healthcheck.sh, CHECKS]  # the last database that gets created
+      interval: 5s
+      timeout: 10s
+      retries: 60
+      start_period: 20s
+    logging: *logging
+
+  migrate:
+    image: flyway/flyway:13.14.0@sha256:28aa7627cfdef45afd8a49d69db01f119a70b88feed109bf0a43ce44f3cbb213
+    profiles: [tools]
+    command: migrate
+    depends_on:
+      oracle:
+        condition: service_healthy
+    environment:
+      FLYWAY_URL: jdbc:oracle:thin:@//oracle:1521/${DATABASE:-PRODUCTION}
+      FLYWAY_USER: system
+      FLYWAY_PASSWORD: ${ORACLE_PASSWORD}
+      FLYWAY_DEFAULT_SCHEMA: ${SCHEMA:-BANK}
+      FLYWAY_LOCATIONS: filesystem:/db/${FOLDER:-bank}
+      # The owner exists already, so its schema is not empty news to Flyway: version 0 is where it starts.
+      FLYWAY_CREATE_SCHEMAS: "false"
+      FLYWAY_PLACEHOLDER_REPLACEMENT: "false"
+      FLYWAY_CONNECT_RETRIES: "10"
+      FLYWAY_CONNECT_RETRIES_INTERVAL: "5"  # seconds at most
+    volumes:
+      - ./db:/db:ro
+    mem_limit: 512m
+    logging: *logging
+
+volumes:
+  oracle-data:
