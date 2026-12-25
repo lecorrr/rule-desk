@@ -6,24 +6,27 @@ are no passwords: this is a lab, and it listens on this machine only.
 
 from __future__ import annotations
 
+import difflib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import replace
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
-from lab.fakes.bitbucket import Bitbucket
+from lab.fakes.bitbucket import Bitbucket, PullRequest
 from lab.fakes.confluence import Confluence, Page
 from lab.fakes.html import (
     Html,
     Piece,
     button,
+    from_markdown,
     from_wiki_markup,
     link,
     table,
     tag,
 )
 from lab.fakes.jira import Issue, Jira
-from lab.fakes.web import InProcessTransport, Product, Request, Response, Values
+from lab.fakes.repository import MAIN
+from lab.fakes.web import ApiError, InProcessTransport, Product, Request, Response, Values
 from lab.people import Person, Site, Workspace
 from ruledesk.ports import RejectedError
 
@@ -54,6 +57,16 @@ _HEADERS = {
 }
 _REFRESH_SECONDS = 5
 
+_STATES = {"OPEN": ("відкритий", "wait"), "MERGED": ("злитий", "good"),
+           "DECLINED": ("відхилений", "bad")}  # fmt: skip
+_BUILDS = {"SUCCESSFUL": ("пройшла", "good"), "FAILED": ("не пройшла", "bad"),
+           "INPROGRESS": ("триває", "wait")}  # fmt: skip
+_ACTIONS = {
+    "OPEN": (("Погодити", "approve"), ("Відкликати погодження", "unapprove"),
+             ("Злити", "merge"), ("Відхилити", "decline")),
+    "DECLINED": (("Відкрити знову", "reopen"),),
+}  # fmt: skip
+
 
 class Pages:
     """Adds the pages to the three products."""
@@ -78,6 +91,7 @@ class Pages:
             product.route("GET", "/", lambda _, start=start: _redirect(start))
             product.route("POST", "/user", _choose_user)
         self._add_jira()
+        self._add_bitbucket()
         self._add_confluence()
 
     # --- what all of them have
@@ -215,6 +229,163 @@ class Pages:
             refresh=True,
         )  # fmt: skip
 
+    # --- Bitbucket
+
+    def _add_bitbucket(self) -> None:
+        code, pr = self._bitbucket, rf"{self._prs}/(?P<number>\d+)"
+        file = f"{self._browse}/(?P<path>.+)"
+        code.route("GET", self._prs, self._pull_requests)
+        code.route("GET", pr, self._pull_request)
+        code.route("GET", self._browse, self._files)
+        code.route("GET", file, self._file)
+        actions: Mapping[str, Callable[[Person, int], object]] = {
+            "approve": Person.approve,
+            "unapprove": lambda person, number: person.approve(number, "UNAPPROVED"),
+            "merge": Person.merge,
+            "decline": Person.decline,
+            "reopen": Person.reopen,
+        }
+
+        def act(person: Person, form: Values, number: str) -> str:
+            actions[form["action"]](person, int(number))
+            return f"{self._prs}/{number}"
+
+        self._add_form(code, f"{pr}/act", act)
+        self._add_form(code, file, self._commit)
+
+    def _pull_requests(self, request: Request) -> Response:
+        rows = [
+            (link(f"№{pr.id}", f"{self._prs}/{pr.id}"), pr.title, _state(pr), pr.author)
+            for pr in reversed(self._bitbucket.pull_requests.values())
+        ]
+        return self._show(
+            self._bitbucket, request, "Пул-реквести",
+            _box("", tag("p", "Щоб запропонувати зміну, відкрийте файл: ",
+                         link("файли репозиторію", self._browse))),
+            _box("Усі", table(("", "Назва", "Стан", "Автор"), rows) if rows else "Ще немає."),
+        )  # fmt: skip
+
+    def _pull_request(self, request: Request, number: str) -> Response:
+        pr = self._bitbucket.pull_request(number)
+        buttons = [
+            button(text, f"{self._prs}/{number}/act", action=action)
+            for text, action in _ACTIONS.get(pr.state, ())
+        ]
+        branch = pr.branch.removeprefix("refs/heads/")
+        reviews = [
+            f"{login}: {'погоджено' if status == 'APPROVED' else 'не погоджено'}"
+            f"{'' if commit == pr.head else ', але раніший вміст'}"
+            for login, (status, commit) in pr.reviews.items()
+        ]
+        comments = [
+            tag("div", tag("b", comment.author), from_markdown(comment.text))
+            for comment in pr.comments.values()
+        ]
+        return self._show(
+            self._bitbucket, request, f"№{pr.id} {pr.title}",
+            _box("", tag("p", _state(pr), f", автор {pr.author}, гілка {branch}"), buttons),
+            _box("Збірки", self._builds(pr)),
+            _box("Погодження", _list(reviews)),
+            _box("Звіт", self._reports(pr)),
+            _box("Коментарі", comments or "Ще немає."),
+            _box("Зміни", self._diff(pr), self._edit_links(pr, branch)),
+            refresh=True,
+        )  # fmt: skip
+
+    def _edit_links(self, pr: PullRequest, branch: str) -> Piece:
+        if pr.state != "OPEN":
+            return ""
+        at = urlencode({"at": branch})
+        links = [
+            [link(path, f"{self._browse}/{quote(path)}?{at}"), " "]
+            for path in sorted(self._bitbucket.git.commits[pr.head].files)
+        ]
+        return tag("p", "Змінити в цій гілці: ", links)
+
+    def _builds(self, pr: PullRequest) -> Piece:
+        builds = self._bitbucket.builds.get(pr.head, {}).values()
+        shown = [
+            tag(
+                "li",
+                tag("span", _BUILDS[build["state"]][0], class_=_BUILDS[build["state"]][1]),
+                f" {build.get('name', build['key'])}: {build.get('description', '')} ",
+                link("докладніше", build["url"]),
+            )
+            for build in builds
+        ]
+        missing = self._bitbucket.missing_builds(pr) if pr.state == "OPEN" else []
+        wait = tag("p", f"Злиття чекає: {', '.join(missing)}", class_="wait") if missing else ""
+        return [tag("ul", shown) if shown else "Ще немає.", wait]
+
+    def _reports(self, pr: PullRequest) -> Piece:
+        code = self._bitbucket
+        shown: list[Html] = []
+        for (commit, key), report in code.reports.items():
+            if commit != pr.head:
+                continue
+            facts = [(fact["title"], str(fact["value"])) for fact in report.get("data", ())]
+            notes = [_note(note) for note in code.annotations.get((commit, key), ())]
+            shown += [tag("h3", report["title"]), tag("p", report.get("details", ""))]
+            shown += [table((), facts)] if facts else []
+            shown += [tag("ul", [tag("li", note) for note in notes])]
+        return shown or "Ще немає."
+
+    def _diff(self, pr: PullRequest) -> Html:
+        commits = self._bitbucket.git.commits
+        before = commits[pr.merge_commit].parents[0] if pr.merge_commit else pr.base
+        old, new = commits[before].files, commits[pr.merge_commit or pr.head].files
+        lines: list[str] = []
+        for path in sorted(old.keys() | new.keys()):
+            texts = (old.get(path, "").splitlines(), new.get(path, "").splitlines())
+            lines += difflib.unified_diff(*texts, f"a/{path}", f"b/{path}", lineterm="")
+
+        def kind(line: str) -> str | None:
+            if line.startswith(("---", "+++")):
+                return None
+            return {"+": "add", "-": "del"}.get(line[:1])
+
+        return tag("pre", [tag("span", f"{line}\n", class_=kind(line)) for line in lines])
+
+    def _files(self, request: Request) -> Response:
+        files = sorted(self._bitbucket.files_at(MAIN))
+        links = [tag("li", link(path, f"{self._browse}/{quote(path)}")) for path in files]
+        page = _box("", tag("ul", links))
+        return self._show(self._bitbucket, request, "Файли основної гілки", page)
+
+    def _file(self, request: Request, path: str) -> Response:
+        branch = request.query.get("at", "main")
+        files = self._bitbucket.files_at(branch)
+        if path not in files:
+            raise ApiError(404, f"{path} is not there")
+        new = [
+            tag("p", "Назва пул-реквеста, з номером задачі на початку: ",
+                tag("input", type="text", name="title", required="", placeholder="RULE-12 …")),
+            tag("p", "Нова гілка: ", tag("input", type="text", name="branch", required="")),
+        ]  # fmt: skip
+        same = [
+            tag("input", type="hidden", name="at", value=branch),
+            tag("p", "Що змінено: ", tag("input", type="text", name="title", required="")),
+        ]
+        form = tag(
+            "form",
+            tag("textarea", f"\n{files[path]}", name="content"),
+            new if branch == "main" else same,
+            tag("button", "Запропонувати зміну" if branch == "main" else "Додати до гілки"),
+            method="post",
+            action=request.path,
+        )
+        title = f"{path}, гілка {branch}"
+        return self._show(self._bitbucket, request, title, _box("", form))
+
+    def _commit(self, person: Person, form: Values, path: str) -> str:
+        files = {path: form["content"].replace("\r\n", "\n")}
+        if "at" not in form:
+            return f"{self._prs}/{person.propose(form['title'], form['branch'], files)}"
+        person.commit(form["at"], files, form["title"])
+        branch = f"refs/heads/{form['at']}"
+        found = [pr.id for pr in self._bitbucket.pull_requests.values() if pr.branch == branch]
+        return f"{self._prs}/{max(found)}" if found else self._prs
+
     # --- Confluence
 
     def _add_confluence(self) -> None:
@@ -250,6 +421,22 @@ class Pages:
 
 def _box(title: str, *body: Piece) -> Html:
     return tag("section", tag("h2", title) if title else "", body)
+
+
+def _list(items: Collection[Piece]) -> Piece:
+    return tag("ul", [tag("li", item) for item in items]) if items else "Ще немає."
+
+
+def _state(pr: PullRequest) -> Html:
+    text, kind = _STATES[pr.state]
+    return tag("span", text, class_=f"state {kind}")
+
+
+def _note(annotation: Mapping[str, object]) -> str:
+    """It is about a line, about a file (line 0), or about the whole pull request (no path)."""
+    path, line = annotation.get("path"), annotation.get("line")
+    place = f"{path}:{line} " if line else f"{path} " if path else ""
+    return f"{place}{annotation['message']}"
 
 
 def _history(issue: Issue) -> Piece:
