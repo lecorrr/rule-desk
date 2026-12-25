@@ -92,6 +92,18 @@ class Person:
         found = self._jira.get(f"/rest/api/2/issue/{issue}/comment")
         return [comment["body"] for comment in found["comments"]]
 
+    # --- Confluence
+
+    def page(self, title: str) -> str:
+        """Its text with the markup."""
+        space = self._workspace.space
+        found = self._confluence.get(
+            "/rest/api/content", spaceKey=space, title=title, expand="body.storage"
+        )
+        if not found["results"]:
+            raise LookupError(f"{space} has no page «{title}»")
+        return str(found["results"][0]["body"]["storage"]["value"])
+
     # --- Bitbucket
 
     def propose(self, title: str, branch: str, files: Mapping[str, str]) -> int:
