@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from bank import Bank
 
+from lab.bank import live
 from lab.bank.history import copy_what_is_known, days_until, fill, has_clients
 from lab.bank.live import InternetBank
 from lab.bank.world import Client, Traffic, clients
@@ -116,3 +117,24 @@ def test_a_test_environment_knows_the_same_payees(bank: Bank) -> None:
     known = sum(len({p.iban for p in (*one.suppliers, *one.staff)}) for one in everybody)
     assert bank.query("SELECT COUNT(*) FROM known_payees") == [(known,)]
     assert bank.query("SELECT COUNT(*) FROM documents") == [(0,)]
+
+
+def test_people_finish_what_the_rules_leave_to_them(
+    bank: Bank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (yesterday,) = last_days(bank, 1)
+    everybody = clients(yesterday, how_many=20)
+    for _ in range(2):  # it can be repeated
+        InternetBank(bank.app_login).open_accounts(everybody)
+    internet, sent = send(bank, everybody, 60)
+    engine = bank.engine()
+    while engine.run_once():
+        pass
+    before = internet.statuses(sent)
+    assert before["waiting"] == 0
+    assert before["in_review"] > 0
+    assert internet.finish() == 0, "a person needs some time"
+    monkeypatch.setattr(live, "_PERSON_TAKES_SECONDS", 0.0)
+    assert internet.finish() == before["in_review"]
+    after = internet.statuses(sent)
+    assert (after["in_review"], after.total()) == (0, len(sent))
