@@ -203,6 +203,24 @@ def test_a_desk_without_rules_says_what_comes_first(
 # --- setting up
 
 
+def test_setup_adds_what_is_missing_and_lists_it(
+    desk: pytest.MonkeyPatch, world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name, value in {
+        "WEBHOOKS_URL": "http://127.0.0.1:8700",
+        "ADMIN_JIRA_TOKEN": world.tokens[ADMIN],
+        "ADMIN_BITBUCKET_TOKEN": world.tokens[ADMIN],
+    }.items():
+        desk.setenv(f"RULE_DESK_{name}", value)
+
+    def states() -> set[str]:
+        return {line.split()[0] for line in capsys.readouterr().out.splitlines()}
+
+    assert (main(["setup", "--check"]), states()) == (1, {"бракує", "є"})
+    assert (main(["setup"]), states()) == (0, {"зроблено", "є"})
+    assert (main(["setup", "--check"]), states()) == (0, {"є"})
+
+
 def test_bootstrap_can_be_repeated_and_overwrites_nothing(
     desk: pytest.MonkeyPatch, bank: Bank, world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:

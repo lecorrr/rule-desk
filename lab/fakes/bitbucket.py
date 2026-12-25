@@ -115,7 +115,9 @@ class Bitbucket(Product):
             ("POST", f"{api}/webhooks", self._put_webhook),
             ("PUT", rf"{api}/webhooks/(?P<number>\d+)", self._put_webhook),
             ("GET", f"{required}s", lambda request: _page(request, self.required_builds)),
+            ("POST", required, self._require_builds),
             ("GET", committers, lambda _: {"enabled": self.verifies_committers}),
+            ("PUT", f"{committers}/enabled", self._verify_committers),
         )
         for route in for_admin:
             self.route_for_admin(*route)
@@ -393,6 +395,10 @@ class Bitbucket(Product):
 
     # --- settings, for an administrator
 
+    def _require_builds(self, request: Request) -> Any:
+        self.required_builds.append(request.json() | {"id": len(self.required_builds) + 1})
+        return self.required_builds[-1]
+
     def _list_webhooks(self, request: Request) -> Any:
         return _page(request, map(_webhook_json, self.webhooks.registered.values()))
 
@@ -400,6 +406,10 @@ class Bitbucket(Product):
         settings = request.json()
         secret = settings.get("configuration", {}).get("secret", "")
         return _webhook_json(self.webhooks.put(settings, number, secret=secret))
+
+    def _verify_committers(self, _: Request) -> Any:
+        self.verifies_committers = True
+        return {"enabled": True}
 
     # --- shapes
 

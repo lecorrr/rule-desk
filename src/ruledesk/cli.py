@@ -12,6 +12,7 @@ from pathlib import Path
 import oracledb
 
 from ruledesk import __version__, logs, wiring
+from ruledesk.adapters.administration import State
 from ruledesk.adapters.terminal import plain
 from ruledesk.core import answers, messages
 from ruledesk.core.change import BEFORE_MERGE, UNDER_WAY
@@ -81,6 +82,8 @@ def _parser() -> argparse.ArgumentParser:
     abort.add_argument("pull_request", type=int, metavar="пул-реквест")
     abort.add_argument("--why", required=True, metavar="причина")
     add("bootstrap", _bootstrap, "ввести в дію перші правила там, де їх ще немає")
+    setup = add("setup", _setup, "налаштувати Jira й Bitbucket, з ключами адміністратора")
+    setup.add_argument("--check", action="store_true", help="лише подивитися, чого бракує")
     return parser
 
 
@@ -226,3 +229,12 @@ def _bootstrap(_: Namespace) -> int:
         operating.bootstrap(code, test, production)
         _print(plain(_rules_in_force(test, production)))
     return 0
+
+
+def _setup(args: Namespace) -> int:
+    settings = load(SetupSettings)
+    is_all_there = True
+    for finding in wiring.set_up_products(settings, apply=not args.check):
+        _print(f"{finding.state.value:<9} {finding.what}")
+        is_all_there = is_all_there and finding.state is not State.MISSING
+    return 0 if is_all_there else 1
