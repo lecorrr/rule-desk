@@ -206,6 +206,7 @@ Trust ends where data comes in: from the repository (rules, lists, cases, policy
 |---|---|---|
 | An author approves their own change | An approval counts only from the people the policy names, and never from the author or anybody who pushed to the branch | `core/test_flow.py`, `desk/test_before_the_merge.py` |
 | A pull request makes its author a reviewer, or lifts a threshold | The policy that counts is the one on the main branch. A change of the policy always has a high impact | the same |
+| Two pull requests on one issue, so that the officer's approval of one lets the other through | An issue belongs to the first one until that has ended | `desk/test_before_the_merge.py` |
 | Something else is merged than was approved | Approvals belong to a digest of the content, and the merge commit is read again before a release is made | the same |
 | Somebody merges past the check | Bitbucket requires two builds of the desk. Whoever can switch that off can merge, but the desk makes no release of it | `core/test_flow.py` |
 | Somebody commits as somebody else | `rule-desk setup` turns on Bitbucket's hook that refuses it. Who pushed counts as an author too | `contract/test_bitbucket.py`, on the fake |

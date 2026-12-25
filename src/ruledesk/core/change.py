@@ -27,7 +27,8 @@ class Stage(StrEnum):
 
 BEFORE_MERGE = frozenset({Stage.CHECKING, Stage.APPROVAL, Stage.APPROVED})
 UNDER_WAY = frozenset({Stage.TEST, Stage.SCHEDULED, Stage.WATCH})
-FINISHED = frozenset(Stage) - BEFORE_MERGE - UNDER_WAY
+NOT_ENDED = BEFORE_MERGE | UNDER_WAY
+FINISHED = frozenset(Stage) - NOT_ENDED
 
 
 class _Record(BaseModel):

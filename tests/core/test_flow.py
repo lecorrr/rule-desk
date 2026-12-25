@@ -10,6 +10,7 @@ from samples import FILES, POLICY
 from ruledesk.core.change import (
     Approval,
     ApprovalRequest,
+    Change,
     Check,
     Role,
     Stage,
@@ -23,6 +24,7 @@ from ruledesk.core.flow import (
     PullRequest,
     RunCheck,
     Step,
+    holder_of,
     issue_key,
     merged_rules,
     review,
@@ -109,6 +111,32 @@ def test_a_check_is_repeated_when_its_subject_changes(
             is_emergency=issue is not None and issue.is_emergency,
         )
     )
+
+
+def numbered(number: int, stage: Stage, issue: str | None = "RULE-7") -> Change:
+    return change(stage).updated(pull_request=number, issue=issue)
+
+
+@pytest.mark.parametrize(
+    ("own", "others", "holder"),
+    [
+        (numbered(2, Stage.CHECKING, None), [], None),
+        (numbered(2, Stage.CHECKING, None), [numbered(2, Stage.CHECKING, None)], None),
+        (numbered(2, Stage.CHECKING, None), [numbered(1, Stage.WATCH, "RULE-70")], None),
+        (numbered(2, Stage.CHECKING, None), [numbered(1, Stage.APPROVAL)], 1),
+        (numbered(2, Stage.CHECKING, None), [numbered(3, Stage.APPROVAL)], 3),
+        (numbered(2, Stage.CHECKING, None), [numbered(4, Stage.TEST), numbered(3, Stage.TEST)], 3),
+        # both have it, which was possible once: one of the two gives way
+        (numbered(2, Stage.APPROVAL), [numbered(2, Stage.APPROVAL)], None),
+        (numbered(2, Stage.APPROVAL), [numbered(3, Stage.APPROVED)], None),
+        (numbered(3, Stage.APPROVED), [numbered(2, Stage.APPROVAL)], 2),
+        (numbered(2, Stage.APPROVAL), [numbered(3, Stage.TEST)], 3),
+    ],
+)
+def test_an_issue_belongs_to_one_pull_request(
+    own: Change, others: list[Change], holder: int | None
+) -> None:
+    assert holder_of("RULE-7", others, own) == holder
 
 
 def test_a_new_pull_request_is_checked_first() -> None:

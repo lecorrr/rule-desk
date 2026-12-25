@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ruledesk.core.change import BEFORE_MERGE, UNDER_WAY, Change, Release, Stage, Target
+from ruledesk.core.change import BEFORE_MERGE, NOT_ENDED, UNDER_WAY, Change, Release, Stage, Target
 from ruledesk.core.flow import (
     BEING_CHECKED,
     RELEASED,
@@ -14,6 +14,7 @@ from ruledesk.core.flow import (
     PullRequest,
     RunCheck,
     expected_base,
+    holder_of,
     issue_key,
     merged_rules,
     review,
@@ -62,14 +63,14 @@ class Reviewer:
         self._step(change, pull_request)
 
     def _step(self, change: Change, pull_request: PullRequest | None) -> None:
-        issue = self._issue(pull_request)
+        issue = self._issue(change, pull_request)
         base = self._base()
         request = self._registry.delivery_state(change.pull_request, Target.JIRA).approval_request
         now = _now(pull_request, issue)
         step = review(change, pull_request, issue, base, request)
-        if isinstance(step, RunCheck) and pull_request is not None:
+        if isinstance(step, RunCheck):
             change = self._records.move(change, BEING_CHECKED, check=None, approvals=(), **now)
-            check = self._checker.check(pull_request.title, step.subject)
+            check = self._checker.check(change, step.subject)
             change = change.updated(check=check)
             step = review(change, pull_request, issue, base, request)
         match step:
@@ -80,9 +81,12 @@ class Reviewer:
             case _:
                 raise TypeError(f"no such step before a merge: {step}")
 
-    def _issue(self, pull_request: PullRequest | None) -> Issue | None:
+    def _issue(self, change: Change, pull_request: PullRequest | None) -> Issue | None:
+        """None too when the issue belongs to another pull request."""
         key = issue_key(pull_request.title) if pull_request else None
-        return self._tracker.issue(key) if key else None
+        if key is None or holder_of(key, self._registry.changes(NOT_ENDED), change) is not None:
+            return None
+        return self._tracker.issue(key)
 
     def _base(self) -> str:
         in_force = self._production.in_force()

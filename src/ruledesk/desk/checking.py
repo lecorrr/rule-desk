@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 
 from ruledesk.core import messages
-from ruledesk.core.change import Check, Subject
-from ruledesk.core.flow import issue_key
+from ruledesk.core.change import NOT_ENDED, Change, Check, Subject
+from ruledesk.core.flow import holder_of, issue_key
 from ruledesk.core.inspecting import Inspection, inspect
 from ruledesk.core.lint import RaisedDay, ceiling, raised_day
 from ruledesk.core.model import KYIV, RuleSet
@@ -21,10 +21,10 @@ class Checker:
         self._registry = registry
         self._production = production
 
-    def check(self, title: str, subject: Subject) -> Check:
+    def check(self, change: Change, subject: Subject) -> Check:
         now = self._production.now()
         found = inspect(self._code.files(subject.commit), self._code.files(subject.main))
-        problems = [*self._about_the_pull_request(title, subject), *found.problems]
+        problems = [*self._about_the_pull_request(change, subject), *found.problems]
         impact = None
         if not problems and found.rules is not None and found.policy is not None:
             before = self._rules(subject.base)
@@ -54,18 +54,22 @@ class Checker:
             checked_at=now,
         )
 
-    def _about_the_pull_request(self, title: str, subject: Subject) -> list[Problem]:
+    def _about_the_pull_request(self, change: Change, subject: Subject) -> list[Problem]:
         texts = []
         if subject.issue is None:
-            key = issue_key(title)
-            texts.append(
-                f"задачі {key} немає в Jira"
-                if key
-                else "назва пул-реквеста має починатися з номера задачі: «RULE-12 Підняти ліміт»"
-            )
+            texts.append(self._why_no_issue(change))
         if not self._code.contains(subject.commit, subject.main):
             texts.append("гілка відстала: влийте в неї основну, інакше прогноз буде не про те")
         return [Problem("", 0, text) for text in texts]
+
+    def _why_no_issue(self, change: Change) -> str:
+        key = issue_key(change.title)
+        if key is None:
+            return "назва пул-реквеста має починатися з номера задачі: «RULE-12 Підняти ліміт»"
+        holder = holder_of(key, self._registry.changes(NOT_ENDED), change)
+        if holder is not None:
+            return f"задачу {key} вже веде пул-реквест {holder}, для цього потрібна своя"
+        return f"задачі {key} немає в Jira"
 
     def _days_of_a_young_bank(self, first: date, last: date) -> int | None:
         """None: there is as much history as the policy asks for. Days without any would make the

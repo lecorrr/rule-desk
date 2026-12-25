@@ -230,6 +230,33 @@ def test_a_change_of_text_ends_with_its_merge(harness: Harness) -> None:
 # --- other ends
 
 
+def test_an_issue_has_one_pull_request_at_a_time(harness: Harness) -> None:
+    """Otherwise the officer approves the change they were shown, and another one goes along."""
+    first = harness.propose(repository(HIGH))
+    harness.run()
+    key = harness.issue(first).key
+    second = harness.person("i.bondar").propose(
+        f"{key} Ще трохи", "second", repository("90 000.00")
+    )
+    harness.run()
+    harness.approve(second)
+    harness.approve_risk(first)
+    harness.run()
+    waiting = harness.change(second)
+    assert (waiting.stage, waiting.issue) == (Stage.CHECKING, None)
+    assert waiting.check is not None
+    assert waiting.check.problems[0].text == (
+        f"задачу {key} вже веде пул-реквест {first}, для цього потрібна своя"
+    )
+    assert Approval(login="n.shevchuk", role=Role.RISK_OFFICER) in harness.change(first).approvals
+
+    harness.person("i.bondar").decline(first)
+    harness.run()
+    after = harness.change(second)
+    assert (after.stage, after.issue) == (Stage.APPROVAL, key), "the issue is free again"
+    assert "погодження ризик-офіцера в Jira" in after.waiting_for, "for this one nobody was asked"
+
+
 def test_a_merge_into_another_branch_is_no_release(harness: Harness) -> None:
     """Approved for the main branch, and redirected afterwards: the main branch never gets it."""
     number = harness.propose(repository("2 000.00"))

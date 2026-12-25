@@ -139,6 +139,18 @@ def issue_key(title: str) -> str | None:
     return match.group(1) if match else None
 
 
+def holder_of(key: str, changes: Iterable[Change], own: Change) -> int | None:
+    """The other pull request that this issue belongs to, if there is one.
+
+    An approval in Jira is about an issue, and says nothing about which pull request was meant. So
+    an issue has one at a time, the first that came. `changes` are those that have not ended.
+    """
+    others = [c for c in changes if c.issue == key and c.pull_request != own.pull_request]
+    if own.issue == key:  # two that were let in before there was this rule
+        others = [c for c in others if c.stage in UNDER_WAY or c.pull_request < own.pull_request]
+    return min((c.pull_request for c in others), default=None)
+
+
 def expected_base(changes: Iterable[Change], in_force: str) -> str:
     """The rules that will be in force in production right before the next release.
 
