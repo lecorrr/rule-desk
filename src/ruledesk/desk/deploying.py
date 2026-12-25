@@ -18,8 +18,10 @@ from ruledesk.core.flow import (
     RollOutToTest,
     Step,
     Trial,
+    aborted_too_late,
     ahead_of,
     displaced,
+    has_drifted,
     in_production,
     is_emergency,
     on_test,
@@ -41,6 +43,7 @@ from ruledesk.ports import (
     Environment,
     Registry,
     Replay,
+    RuleStore,
     SwitchRejectedError,
     UnavailableError,
 )
@@ -70,10 +73,12 @@ class Deployer:
         """Rules in production that no release has put there, for the health check."""
 
     def run_once(self) -> float | None:
+        self._roll_back_aborted()
         self._record_rollback()
         under_way = self._registry.changes(UNDER_WAY)
         under_way.sort(key=lambda change: change.stage is not Stage.WATCH)  # money first
         for_each([change.pull_request for change in under_way], self._follow)
+        self._check_for_drift()
         stages = {change.stage for change in self._registry.changes(UNDER_WAY)}
         return _LOOK_SECONDS if stages & {Stage.TEST, Stage.WATCH} else None
 
@@ -177,6 +182,13 @@ class Deployer:
         self._production.roll_back(release.number, before, release.digest, why)
         log.warning("release %d was rolled back: %s", release.number, why)
 
+    def _roll_back_aborted(self) -> None:
+        releases = self._registry.releases(_RECENT_RELEASES)
+        change = aborted_too_late(releases, _in_force(self._production))
+        if change is not None and change.release is not None:
+            before = self._production.rules(change.release.base)
+            self._roll_back(change.release, before, change.waiting_for)
+
     def _record_rollback(self) -> None:
         """The bank's database is where rules are rolled back, and a person can do it there too."""
         releases = self._registry.releases(_RECENT_RELEASES)
@@ -184,11 +196,31 @@ class Deployer:
         if found is not None:
             self._records.move(*found)
 
+    def _check_for_drift(self) -> None:
+        found = find_drift(self._registry, self._production)
+        drift = None
+        if found is not None:
+            drift = (
+                "production has rules that came past the desk: "
+                f"switch {found.switch}, «{found.reason}»"
+            )
+            if drift != self.drift:
+                log.error(drift)
+        self.drift = drift
+
     def _rules(self, release: Release) -> RuleSet:
         rules = self._registry.rules(release.digest)
         if rules is None:
             raise LookupError(f"the registry has no rules of release {release.number}")
         return rules
+
+
+def find_drift(registry: Registry, production: RuleStore) -> InForce | None:
+    """The rules in force in production, if no release has put them there."""
+    # In this order, because a release is written down before it goes out.
+    switches = production.switches()
+    releases = registry.releases(_RECENT_RELEASES)
+    return switches[-1] if has_drifted(switches, releases) else None
 
 
 def _in_force(environment: Environment) -> InForce:

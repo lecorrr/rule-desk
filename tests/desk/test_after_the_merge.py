@@ -6,12 +6,14 @@ from datetime import timedelta
 
 import pytest
 from harness import Harness, new_harness, rules
+from in_memory import InMemoryBank
 from samples import repository
 from world import AUTHOR
 
-from lab.fakes.jira import WAITING
-from ruledesk.core.change import Stage
-from ruledesk.core.messages import JOURNAL_PAGE, RULES_PAGE
+from lab.fakes.jira import STATUSES, WAITING
+from ruledesk.core.change import Rollout, Stage
+from ruledesk.core.messages import JOURNAL_PAGE, MAIN_DIFFERS, RULES_PAGE
+from ruledesk.core.model import RuleSet
 
 BEFORE, AFTER = rules(), rules("2 000.00")
 
@@ -266,6 +268,91 @@ def test_the_watch_goes_on_when_test_is_broken(harness: Harness) -> None:
     assert harness.stage(watched) is Stage.ROLLED_BACK
 
 
+# --- people who act without the desk
+
+
+@pytest.mark.parametrize("stage", [Stage.WATCH, Stage.DONE])
+def test_a_person_can_roll_a_release_back(harness: Harness, stage: Stage) -> None:
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, stage)
+    harness.production.roll_back(1, BEFORE, AFTER.digest, "клієнти скаржаться")
+    harness.run()
+    change = harness.change(number)
+    assert (change.stage, change.waiting_for) == (Stage.ROLLED_BACK, ("клієнти скаржаться",))
+    assert "клієнти скаржаться" in harness.incident(number).description
+
+
+def test_rules_that_somebody_put_in_force_past_the_desk_stay(harness: Harness) -> None:
+    """The desk does not fight with people. It says that its release is no longer in force."""
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.WATCH)
+    others = rules("700.00")
+    harness.production.roll_out(99, others, AFTER.digest, "вручну, серед ночі")
+    harness.run()
+    assert harness.stage(number) is Stage.ABORTED
+    assert "вручну, серед ночі" in harness.change(number).waiting_for[0]
+    assert in_force(harness)[1] == others.digest
+
+
+def test_rules_that_somebody_put_on_test_end_the_trial(harness: Harness) -> None:
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.TEST)
+    now = harness.test.in_force()
+    assert now is not None
+    harness.test.roll_out(99, rules("3 000.00"), now.digest, "спробувати своє")
+    harness.run()
+    change = harness.change(number)
+    assert change.stage is Stage.ABORTED
+    assert change.waiting_for == ("на тесті діють уже інші правила: спробувати своє",)
+    assert in_force(harness) == (rules("3 000.00").digest, BEFORE.digest)
+
+
+def test_somebody_was_a_moment_quicker(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Other rules go in force after the desk has looked and before it switches. The database
+    refuses, and the next run finds out what happened."""
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.TEST)
+    harness.documents(harness.test)
+    roll_out = InMemoryBank.roll_out
+
+    def beaten(
+        bank: InMemoryBank, release: int, new: RuleSet, expected: str, reason: str
+    ) -> Rollout:
+        roll_out(bank, 99, rules("3 000.00"), expected, "хтось інший")
+        return roll_out(bank, release, new, expected, reason)
+
+    monkeypatch.setattr(InMemoryBank, "roll_out", beaten)
+    harness.run()
+    assert harness.stage(number) is Stage.ABORTED
+    assert in_force(harness) == (AFTER.digest, rules("3 000.00").digest)
+
+
+def test_rules_that_came_past_the_desk_are_reported_until_they_are_gone(harness: Harness) -> None:
+    """Also when no change is under way: the password of the desk is all that it takes."""
+
+    def drift() -> str | None:
+        harness.run()
+        return harness.desk.deployer.drift
+
+    assert drift() is None
+    harness.production.roll_out(99, AFTER, BEFORE.digest, "хтось уночі")
+    assert drift() == "production has rules that came past the desk: switch 2, «хтось уночі»"
+    harness.production.roll_back(99, BEFORE, AFTER.digest, "INC-1")
+    assert drift() is None
+
+
+def test_a_forecast_about_other_rules_is_worth_nothing(harness: Harness) -> None:
+    """Production moved after the check, so the release would replace rules nobody compared."""
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.TEST)
+    others = rules("700.00")
+    harness.production.roll_out(99, others, BEFORE.digest, "вручну, серед ночі")
+    harness.documents(harness.test)
+    harness.run()
+    assert harness.stage(number) is Stage.ABORTED
+    assert in_force(harness)[1] == others.digest
+
+
 # --- several changes at once
 
 
@@ -295,6 +382,54 @@ def test_changes_go_out_one_after_another(harness: Harness) -> None:
     assert in_force(harness) == (rules("3 000.00").digest,) * 2
 
 
+def test_a_rollback_ends_the_changes_that_were_built_on_it(harness: Harness) -> None:
+    """The second change was compared with rules that did not stay."""
+    first = harness.propose(repository("2 000.00"))
+    harness.advance(first, Stage.WATCH)
+    second = harness.propose(repository("3 000.00"))
+    harness.advance(second, Stage.SCHEDULED)
+    harness.documents(harness.production, *[150_000] * 3)
+    harness.run()
+    assert (harness.stage(first), harness.stage(second)) == (Stage.ROLLED_BACK, Stage.ABORTED)
+    assert in_force(harness)[1] == BEFORE.digest
+
+
+def test_after_a_rollback_the_next_change_answers_for_both(harness: Harness) -> None:
+    """The rules that were rolled back are still on the main branch. The next change brings them
+    along, and its report says so."""
+    first = harness.propose(repository("2 000.00"))
+    harness.advance(first, Stage.WATCH)
+    harness.documents(harness.production, *[150_000] * 3)
+    harness.run()
+    second = harness.propose({"README.md": "Лише слова"})
+    harness.run()
+    change = harness.change(second)
+    assert change.check is not None
+    assert change.check.subject.base == BEFORE.digest
+    assert change.check.changes_rules
+    assert change.check.impact is not None
+    assert change.check.impact.forecast.changed.count >= 3
+    assert MAIN_DIFFERS in comment(harness, second)
+
+
+def test_a_revert_brings_the_main_branch_back_in_line(harness: Harness) -> None:
+    first = harness.propose(repository("2 000.00"))
+    harness.advance(first, Stage.WATCH)
+    harness.documents(harness.production, *[150_000] * 3)
+    harness.run()
+    back = harness.propose(repository("1 000.00"))
+    harness.advance(back, Stage.APPROVED)
+    assert MAIN_DIFFERS not in comment(harness, back), "it brings nothing along"
+    harness.merge(back)
+    harness.run()
+    assert harness.stage(back) is Stage.DONE
+    assert "не змінилися" in harness.change(back).waiting_for[0]
+    after = harness.propose(repository("1 100.00"))
+    harness.run()
+    assert "Інакше вирішиться" in comment(harness, after)
+    assert MAIN_DIFFERS not in comment(harness, after)
+
+
 # --- comments, statuses and pages
 
 
@@ -315,6 +450,16 @@ def test_a_product_that_was_down_hears_everything_later(harness: Harness) -> Non
     assert "під наглядом" in pages["Зміна правил, пул-реквест №1"]
 
 
+def test_an_issue_that_somebody_moved_gets_its_status_back(harness: Harness) -> None:
+    """A status is what people look at. It follows the bank, also after somebody dragged a card."""
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.TEST)
+    harness.person(AUTHOR).move_issue("RULE-1", STATUSES[6])
+    harness.documents(harness.test)
+    harness.run()
+    assert harness.issue(number).status == "Під наглядом"
+
+
 def test_no_comment_is_written_twice(harness: Harness) -> None:
     number = harness.propose(repository("20 000.00"))
     harness.run()
@@ -325,6 +470,14 @@ def test_no_comment_is_written_twice(harness: Harness) -> None:
         harness.run()
     assert harness.person(AUTHOR).comments_on("RULE-1") == comments
     assert harness.issue(number).status == WAITING
+
+
+def test_a_desk_without_rules_in_production_says_what_to_do() -> None:
+    harness = new_harness()
+    harness.production.lose_rules()
+    harness.propose(repository("2 000.00"))
+    with pytest.raises(LookupError, match="rule-desk bootstrap"):
+        harness.desk.deployer.run_once()
 
 
 def test_the_clock_of_the_bank_is_the_one_that_counts(harness: Harness) -> None:
