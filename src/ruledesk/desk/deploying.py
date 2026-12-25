@@ -18,6 +18,7 @@ from ruledesk.core.releasing import (
     Trial,
     aborted_too_late,
     ahead_of,
+    back_in_force,
     displaced,
     first_to_production,
     has_drifted,
@@ -71,6 +72,7 @@ class Deployer:
     def run_once(self) -> float | None:
         self._roll_back_aborted()
         self._record_rollback()
+        self._watch_again()
         under_way = self._registry.changes(UNDER_WAY)
         under_way.sort(key=lambda change: change.stage is not Stage.WATCH)  # money first
         self.round.run([change.pull_request for change in under_way])
@@ -193,6 +195,14 @@ class Deployer:
         found = rolled_back(releases, _in_force(self._production))
         if found is not None:
             self._records.move(*found)
+
+    def _watch_again(self) -> None:
+        releases = self._registry.releases(_RECENT_RELEASES)
+        found = back_in_force(releases, _in_force(self._production))
+        if found is not None and found[0].release is not None:
+            change, rollout = found
+            release = found[0].release.updated(production=rollout)
+            self._records.move(change, under_watch(change), release=release)
 
     def _check_for_drift(self) -> None:
         found = find_drift(self._registry, self._production)

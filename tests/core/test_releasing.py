@@ -31,6 +31,7 @@ from ruledesk.core.releasing import (
     aborted_by_hand,
     aborted_too_late,
     ahead_of,
+    back_in_force,
     displaced,
     first_to_production,
     has_drifted,
@@ -337,3 +338,36 @@ def test_rules_that_went_out_during_an_abort_are_found() -> None:
     assert aborted_too_late([other, aborted], out) == aborted
     assert aborted_too_late([other, aborted], IN_FORCE) is None
     assert aborted_too_late([change(Stage.WATCH)], out) is None
+
+
+FIRST_TIME = Rollout(switch=4, previous="old", since=NOON)
+BACK = InForce(6, "new", "foreign", release=None, rolled_back=99, reason="назад", since=THURSDAY)
+
+
+def given_up(stage: Stage = Stage.ABORTED, number: int = 7, digest: str = "new") -> Change:
+    release = Release(number=number, commit="c", digest=digest, base="old", production=FIRST_TIME)
+    return change(stage, number, release=release)
+
+
+def test_rules_that_come_back_are_watched_again() -> None:
+    not_out_yet = change(Stage.SCHEDULED, 8)
+    assert back_in_force([not_out_yet, given_up(), given_up(number=6)], BACK) == (
+        given_up(),
+        Rollout(switch=6, previous="old", since=THURSDAY),
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "in_force"),
+    [
+        ([], BACK),
+        ([given_up(Stage.WATCH)], BACK),
+        ([given_up(Stage.DONE)], BACK),
+        ([given_up(digest="another")], BACK),
+        ([given_up(Stage.DONE, 8), given_up()], BACK),  # there was a later release
+        # somebody has put the same rules there, which is no way back
+        ([given_up()], replace(BACK, release=99, rolled_back=None)),
+    ],
+)
+def test_other_rules_are_not_watched_again(changes: list[Change], in_force: InForce) -> None:
+    assert back_in_force(changes, in_force) is None

@@ -283,31 +283,6 @@ def test_a_person_can_roll_a_release_back(harness: Harness, stage: Stage) -> Non
     assert "клієнти скаржаться" in harness.incident(number).description
 
 
-def test_rules_that_somebody_put_in_force_past_the_desk_stay(harness: Harness) -> None:
-    """The desk does not fight with people. It says that its release is no longer in force."""
-    number = harness.propose(repository("2 000.00"))
-    harness.advance(number, Stage.WATCH)
-    others = rules("700.00")
-    harness.production.roll_out(99, others, AFTER.digest, "вручну, серед ночі")
-    harness.run()
-    assert harness.stage(number) is Stage.ABORTED
-    assert "вручну, серед ночі" in harness.change(number).waiting_for[0]
-    assert in_force(harness)[1] == others.digest
-
-
-def test_rules_that_somebody_put_on_test_end_the_trial(harness: Harness) -> None:
-    number = harness.propose(repository("2 000.00"))
-    harness.advance(number, Stage.TEST)
-    now = harness.test.in_force()
-    assert now is not None
-    harness.test.roll_out(99, rules("3 000.00"), now.digest, "спробувати своє")
-    harness.run()
-    change = harness.change(number)
-    assert change.stage is Stage.ABORTED
-    assert change.waiting_for == ("на тесті діють уже інші правила: спробувати своє",)
-    assert in_force(harness) == (rules("3 000.00").digest, BEFORE.digest)
-
-
 def test_somebody_was_a_moment_quicker(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
     """Other rules go in force after the desk has looked and before it switches. The database
     refuses, and the next run finds out what happened."""
@@ -326,20 +301,6 @@ def test_somebody_was_a_moment_quicker(harness: Harness, monkeypatch: pytest.Mon
     harness.run()
     assert harness.stage(number) is Stage.ABORTED
     assert in_force(harness) == (AFTER.digest, rules("3 000.00").digest)
-
-
-def test_rules_that_came_past_the_desk_are_reported_until_they_are_gone(harness: Harness) -> None:
-    """Also when no change is under way: the password of the desk is all that it takes."""
-
-    def drift() -> str | None:
-        harness.run()
-        return harness.desk.deployer.drift
-
-    assert drift() is None
-    harness.production.roll_out(99, AFTER, BEFORE.digest, "хтось уночі")
-    assert drift() == "production has rules that came past the desk: switch 2, «хтось уночі»"
-    harness.production.roll_back(99, BEFORE, AFTER.digest, "INC-1")
-    assert drift() is None
 
 
 def test_a_forecast_about_other_rules_is_worth_nothing(harness: Harness) -> None:

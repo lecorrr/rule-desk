@@ -90,6 +90,24 @@ def aborted_too_late(changes: Iterable[Change], in_force: InForce) -> Change | N
     return None
 
 
+def back_in_force(changes: Iterable[Change], in_force: InForce) -> tuple[Change, Rollout] | None:
+    """The release whose rules came back, because somebody rolled back what had displaced them.
+
+    It was given up when they were displaced, before its watch was over. Without another one, rules
+    that nobody has judged would stay. `changes` have the latest release first.
+    """
+    for change in changes:
+        release = change.release
+        if release is None or release.production is None:
+            continue
+        is_back = in_force.rolled_back is not None and in_force.digest == release.digest
+        if change.stage is not Stage.ABORTED or not is_back:
+            return None
+        previous = release.production.previous
+        return change, Rollout(switch=in_force.switch, previous=previous, since=in_force.since)
+    return None
+
+
 def has_drifted(switches: Iterable[InForce], changes: Iterable[Change]) -> bool:
     """Whether production has other rules now than the first ones and the releases account for.
     Whoever has the password of the desk can put some there, without a check and an approval.
