@@ -30,8 +30,8 @@ log = logging.getLogger("lab.bank")
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LAB_", frozen=True, hide_input_in_errors=True)
 
-    production_dsn: str = "127.0.0.1:15210/PRODUCTION"
-    test_dsn: str = "127.0.0.1:15210/TEST"
+    production_dsn: str
+    test_dsn: str
     bank_app_password: SecretStr = SecretStr("")
     oracle_password: SecretStr = SecretStr("")
     """Of the administrator. Only the history needs it."""

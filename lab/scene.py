@@ -43,10 +43,10 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="LAB_", frozen=True, hide_input_in_errors=True)
 
     tokens: Annotated[dict[str, str], Field(min_length=1)]
-    jira_url: str = "http://127.0.0.1:8080"
-    bitbucket_url: str = "http://127.0.0.1:7990"
-    confluence_url: str = "http://127.0.0.1:8090"
-    production_dsn: str = "127.0.0.1:15210/PRODUCTION"
+    jira_url: str
+    bitbucket_url: str
+    confluence_url: str
+    production_dsn: str
     bank_app_password: SecretStr
     began: Annotated[float, Field(default_factory=time)]
     """In seconds since 1970. Every step of the drill is a program of its own, and they share it."""

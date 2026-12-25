@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import socket
 import subprocess
 from pathlib import Path
 
@@ -48,6 +50,19 @@ def test_what_is_in_env_already_stays(folder: Path) -> None:
     first = _env(folder)
     assert (first["ORACLE_PASSWORD"], first["ORACLE_PORT"]) == ("old", "15999")
     assert _env(folder) == first
+
+
+def test_a_port_that_another_program_has_is_left_to_it(folder: Path) -> None:
+    """And two names never get the same one, although both want the first that is free."""
+    example = folder / ".env.example"
+    with socket.create_server(("127.0.0.1", 0)) as other:
+        taken = other.getsockname()[1]
+        text = re.sub(r"(_PORT)=\d+", rf"\1={taken}", example.read_text(encoding="utf-8"))
+        example.write_text(text, encoding="utf-8")
+        ports = [int(value) for name, value in _env(folder).items() if name.endswith("_PORT")]
+    assert len(ports) > 1
+    assert len(set(ports)) == len(ports)
+    assert min(ports) > taken
 
 
 def _databases(folder: Path, *, fails: str = "") -> int:

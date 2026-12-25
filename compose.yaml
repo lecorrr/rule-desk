@@ -8,7 +8,7 @@ networks:
   default:
     ipam:
       config:
-        - subnet: ${SUBNET:-198.18.85.0/26}
+        - subnet: ${SUBNET}
 
 x-logging: &logging
   driver: json-file
@@ -45,7 +45,7 @@ x-desk-settings: &desk-settings
   RULE_DESK_REGISTRY_DSN: oracle:1521/REGISTRY
   RULE_DESK_REGISTRY_PASSWORD: ${REGISTRY_PASSWORD}
   RULE_DESK_JIRA_URL: http://fake-atlassian:8080
-  RULE_DESK_JIRA_PUBLIC_URL: http://127.0.0.1:${JIRA_PORT:-8080}
+  RULE_DESK_JIRA_PUBLIC_URL: http://127.0.0.1:${JIRA_PORT}
   RULE_DESK_JIRA_TOKEN: ${DESK_TOKEN}
   RULE_DESK_JIRA_SECRET: ${JIRA_SECRET}
   RULE_DESK_JIRA_PROJECT: RULE
@@ -54,13 +54,13 @@ x-desk-settings: &desk-settings
     "scheduled": "Чекає вікна", "watch": "Під наглядом", "done": "Завершено",
     "rolled_back": "Повернуто назад", "aborted": "Зупинено"}
   RULE_DESK_BITBUCKET_URL: http://fake-atlassian:7990
-  RULE_DESK_BITBUCKET_PUBLIC_URL: http://127.0.0.1:${BITBUCKET_PORT:-7990}
+  RULE_DESK_BITBUCKET_PUBLIC_URL: http://127.0.0.1:${BITBUCKET_PORT}
   RULE_DESK_BITBUCKET_TOKEN: ${DESK_TOKEN}
   RULE_DESK_BITBUCKET_SECRET: ${BITBUCKET_SECRET}
   RULE_DESK_BITBUCKET_PROJECT: RULES
   RULE_DESK_BITBUCKET_REPOSITORY: posting
   RULE_DESK_CONFLUENCE_URL: http://fake-atlassian:8090
-  RULE_DESK_CONFLUENCE_PUBLIC_URL: http://127.0.0.1:${CONFLUENCE_PORT:-8090}
+  RULE_DESK_CONFLUENCE_PUBLIC_URL: http://127.0.0.1:${CONFLUENCE_PORT}
   RULE_DESK_CONFLUENCE_TOKEN: ${DESK_TOKEN}
   RULE_DESK_CONFLUENCE_SPACE: RULES
   RULE_DESK_CONFLUENCE_HOME_PAGE: Правила автопроведення
@@ -89,7 +89,7 @@ services:
       BANK_APP_PASSWORD: ${BANK_APP_PASSWORD}
       REGISTRY_PASSWORD: ${REGISTRY_PASSWORD}
     ports:
-      - 127.0.0.1:${ORACLE_PORT:-15210}:1521
+      - 127.0.0.1:${ORACLE_PORT}:1521
     volumes:
       - oracle-data:/opt/oracle/oradata
       - ./db/setup:/setup:ro
@@ -162,7 +162,7 @@ services:
     depends_on: *after-oracle
     environment:
       <<: *lab-settings
-      LAB_DOCUMENTS_PER_MINUTE: ${DOCUMENTS_PER_MINUTE:-60}
+      LAB_DOCUMENTS_PER_MINUTE: ${DOCUMENTS_PER_MINUTE}
 
   # --- the desk and the products around it
 
@@ -173,13 +173,13 @@ services:
       <<: *lab-settings
       LAB_FAKES_ADDRESS: 0.0.0.0
       LAB_FAKES_STATE: /state/fakes
-      LAB_BITBUCKET_PORT: ${BITBUCKET_PORT:-7990}
-      LAB_JIRA_PORT: ${JIRA_PORT:-8080}
-      LAB_CONFLUENCE_PORT: ${CONFLUENCE_PORT:-8090}
+      LAB_BITBUCKET_PORT: ${BITBUCKET_PORT}
+      LAB_JIRA_PORT: ${JIRA_PORT}
+      LAB_CONFLUENCE_PORT: ${CONFLUENCE_PORT}
     ports:
-      - 127.0.0.1:${BITBUCKET_PORT:-7990}:7990
-      - 127.0.0.1:${JIRA_PORT:-8080}:8080
-      - 127.0.0.1:${CONFLUENCE_PORT:-8090}:8090
+      - 127.0.0.1:${BITBUCKET_PORT}:7990
+      - 127.0.0.1:${JIRA_PORT}:8080
+      - 127.0.0.1:${CONFLUENCE_PORT}:8090
     volumes:
       - fakes-state:/state
     healthcheck:
@@ -195,7 +195,7 @@ services:
         condition: service_healthy
     environment: *desk-settings
     ports:
-      - 127.0.0.1:${DESK_PORT:-8701}:8701  # /healthz and /metrics
+      - 127.0.0.1:${DESK_PORT}:8701  # /healthz and /metrics
     healthcheck:
       <<: *health
       test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8701/healthz', timeout=5)"]
@@ -222,8 +222,8 @@ services:
     environment:
       <<: *lab-settings
       LAB_ORACLE_PASSWORD: ${ORACLE_PASSWORD}
-      LAB_HISTORY_DAYS: ${HISTORY_DAYS:-30}
-      LAB_DOCUMENTS_PER_DAY: ${DOCUMENTS_PER_DAY:-6000}
+      LAB_HISTORY_DAYS: ${HISTORY_DAYS}
+      LAB_DOCUMENTS_PER_DAY: ${DOCUMENTS_PER_DAY}
 
   demo:
     <<: *lab

@@ -10,6 +10,7 @@ give_up() {
 
 docker compose up --detach --wait oracle || give_up \
     "Oracle does not come up, and its log says why: docker compose logs oracle" \
+    "If another program has its port, change ORACLE_PORT in .env" \
     "If its very first start was interrupted, it needs a new one: make clean up"
 
 docker compose exec --no-TTY oracle /setup/log_in.sh || give_up \

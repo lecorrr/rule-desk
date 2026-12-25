@@ -45,7 +45,7 @@ def _login(user: str, schema: str) -> Login:
         if os.environ.get("CI"):
             pytest.fail(message)
         pytest.skip(message)
-    dsn = f"127.0.0.1:{_setting('ORACLE_PORT') or 15210}/CHECKS"
+    dsn = f"127.0.0.1:{_setting('ORACLE_PORT')}/CHECKS"
     return Login(dsn, user, password, schema)
 
 

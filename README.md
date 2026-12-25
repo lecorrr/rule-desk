@@ -21,7 +21,7 @@ licence.
 
 You need Docker 25 with Compose 2.24, or newer ones, 5 GB of free memory and 15 GB on the disk. The first start
 downloads 2 GB, most of it Oracle Free, and builds two images. After that the lab is up in about a minute, with
-a month of history. If another program has one of its ports, change that port in `.env`.
+a month of history. It takes ports that are free, and says at the end which ones.
 
 ```bash
 make up
@@ -54,8 +54,8 @@ The drill takes a minute and a half and picks the worst moment. Bad rules have j
 clients lose money, and the desk, Jira, Bitbucket and Confluence are killed. The desk comes back first and rolls
 the rules back while the three are still away. When they return, everybody hears of it, and hears of it once.
 
-Then it is your turn. Open [Bitbucket](http://127.0.0.1:7990), [Jira](http://127.0.0.1:8080) and
-[Confluence](http://127.0.0.1:8090), and choose at the top of a page who you are:
+Then it is your turn. Open [Bitbucket](http://127.0.0.1:7990), [Jira](http://127.0.0.1:7991) and
+[Confluence](http://127.0.0.1:7992), and choose at the top of a page who you are:
 
 | Be | To |
 |---|---|
