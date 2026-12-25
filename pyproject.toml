@@ -87,8 +87,8 @@ parallel = true
 source = ["ruledesk"]
 
 [tool.coverage.report]
-# Today's number. It only goes up.
-fail_under = 90
+# What is left are states that cannot happen. The number only goes up.
+fail_under = 98
 show_missing = true
 skip_covered = true
 
@@ -103,6 +103,7 @@ type = "layers"
 layers = [
     "lab",
     "ruledesk.core",
+    "ruledesk.errors",
 ]
 containers = []
 

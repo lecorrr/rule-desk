@@ -37,6 +37,31 @@ def ibans(*numbers: int) -> dict[str, Any]:
     return {"kind": "iban", "title": "Список рахунків", "entries": [iban(n) for n in numbers]}
 
 
+# --- a rules repository
+
+RULES = """\
+# правила
+rules:
+  - id: budget
+    title: Платежі до бюджету
+    action: post
+    when:
+      payee: {in_list: treasury}
+      amount: {at_most: 1 000 000.00}
+      time: {between: 08:00-20:00}
+
+  - id: too-large
+    title: Великі суми
+    action: review
+    when:
+      amount:
+        over: "500 000"
+default: {action: review, title: Нічого не підійшло}
+"""
+TREASURY = "kind: tax_id\ntitle: Казначейство\nentries: ['99000001']\n"
+FILES = {"rules.yaml": RULES, "lists/treasury.yaml": TREASURY, "README.md": "# Правила"}
+
+
 # --- strategies over a small world, so that rules and documents often meet
 
 _CLIENTS = ("11111111", "11111112", "11111113")
