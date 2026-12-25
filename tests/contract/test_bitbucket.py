@@ -7,7 +7,9 @@ from world import AUTHOR, DESK, OFFICER, REVIEWER, World
 
 from ruledesk.adapters.bitbucket import Bitbucket
 from ruledesk.core.flow import PullRequest
-from ruledesk.ports import RejectedError
+from ruledesk.core.reading import Problem
+from ruledesk.core.text import paragraph
+from ruledesk.ports import Build, BuildState, RejectedError, Report
 
 
 def read(bitbucket: Bitbucket, number: int) -> PullRequest:
@@ -102,6 +104,78 @@ def test_a_new_title(world: World, name: str) -> None:
     number = author.propose(name, name, {"rules.yaml": f"# {name}\n"})
     author.rename(number, f"RULE-2 {name}")
     assert read(bitbucket, number).title == f"RULE-2 {name}"
+
+
+def _shown(world: World, commit: str) -> tuple[str, int]:
+    """The result in the report beside the code, and how many annotations it has."""
+    project, slug = world.workspace.repository
+    where = f"/rest/insights/latest/projects/{project}/repos/{slug}/commits/{commit}/reports"
+    bitbucket = world.rest("Bitbucket", AUTHOR)
+    annotations = bitbucket.get(f"{where}/rule-desk/annotations")["annotations"]
+    return bitbucket.get(f"{where}/rule-desk")["result"], len(annotations)
+
+
+def test_builds_and_the_report_can_be_shown_again(world: World, name: str) -> None:
+    author, bitbucket = world.person(AUTHOR), world.bitbucket
+    author.propose(name, name, {"rules.yaml": f"# {name}\n"})
+    head = author.head(name)
+    for state in (BuildState.RUNNING, BuildState.FAILED, BuildState.PASSED):
+        build = Build("rule-desk-check", "Перевірка", state, "опис " * 100, "https://bank.example")
+        bitbucket.show_builds(head, [build])
+    problems = [Problem("rules.yaml", 0, "увесь файл"), Problem("rules.yaml", 1, "перший рядок")]
+    for shown in (problems, []):
+        report = Report(
+            title="Перевірка правил",
+            passed=not shown,
+            details="Що сталося",
+            facts=[("Було", "1"), ("Стало", "2")],
+            problems=shown,
+            remarks=[Problem("rules.yaml", 1, "зауваження")],
+            url="https://bank.example",
+        )
+        bitbucket.show_report(head, report)
+        assert _shown(world, head) == ("FAIL" if shown else "PASS", len(shown) + 1)
+
+
+def _pull_requests(world: World) -> str:
+    project, slug = world.workspace.repository
+    return f"/rest/api/latest/projects/{project}/repos/{slug}/pull-requests"
+
+
+def test_there_is_one_comment(world: World, name: str) -> None:
+    author, bitbucket = world.person(AUTHOR), world.bitbucket
+    number = author.propose(name, name, {"rules.yaml": f"# {name}\n"})
+    first = bitbucket.comment(number, (paragraph("Перший текст"),), None)
+    assert bitbucket.comment(number, (paragraph("Другий текст"),), first) == first
+    # A desk that was killed before it could remember the number finds it.
+    assert bitbucket.comment(number, (paragraph("Третій текст"),), None) == first
+    (text,) = author.comments_in(number)
+    assert "Третій текст" in text
+
+
+def test_a_copy_of_the_comment_belongs_to_whoever_made_it(world: World, name: str) -> None:
+    author, bitbucket = world.person(AUTHOR), world.bitbucket
+    first = author.propose(name, name, {"rules.yaml": f"# {name}\n"})
+    bitbucket.comment(first, (paragraph("Прогноз"),), None)
+    (text,) = author.comments_in(first)
+    number = author.propose(f"{name} 2", f"{name}-2", {"rules.yaml": f"# {name} 2\n"})
+    where = f"{_pull_requests(world)}/{number}/comments"
+    world.rest("Bitbucket", AUTHOR).call("POST", where, {"text": text})
+    own = bitbucket.comment(number, (paragraph("Інший прогноз"),), None)
+    assert bitbucket.comment(number, (paragraph("Новий прогноз"),), own) == own
+    comments = sorted(comment.partition("\n")[0] for comment in author.comments_in(number))
+    assert comments == ["Новий прогноз", "Прогноз"]
+
+
+def test_a_deleted_comment_is_written_again(world: World, name: str) -> None:
+    author, bitbucket = world.person(AUTHOR), world.bitbucket
+    number = author.propose(name, name, {"rules.yaml": f"# {name}\n"})
+    first = bitbucket.comment(number, (paragraph("Текст"),), None)
+    where = f"{_pull_requests(world)}/{number}/comments"
+    world.rest("Bitbucket").call("DELETE", f"{where}/{first}", version=0)
+    second = bitbucket.comment(number, (paragraph("Текст"),), first)
+    assert second != first
+    assert len(author.comments_in(number)) == 1
 
 
 def test_a_deleted_pull_request_is_none(world: World, name: str) -> None:

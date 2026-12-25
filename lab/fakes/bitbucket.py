@@ -74,8 +74,14 @@ class Bitbucket(Product):
     def _add_routes(self) -> None:
         api = f"/rest/api/latest/{self.where}"
         pr = rf"{api}/pull-requests/(?P<number>\d+)"
+        comment = rf"{pr}/comments/(?P<comment>\d+)"
+        report = (
+            rf"/rest/insights/latest/{self.where}/commits/(?P<commit>\w+)/reports/(?P<key>[^/]+)"
+        )
         for_everybody: tuple[tuple[str, str, Endpoint], ...] = (
             ("GET", f"{api}/commits", self._list_commits),
+            ("POST", rf"{api}/commits/(?P<commit>\w+)/builds", self._add_build),
+            ("GET", rf"{api}/commits/(?P<commit>\w+)/builds", self._get_build),
             ("GET", f"{api}/files", self._list_files),
             ("GET", rf"{api}/raw/(?P<path>.+)", self._get_file),
             ("PUT", rf"{api}/browse/(?P<path>.+)", self._put_file),
@@ -90,6 +96,15 @@ class Bitbucket(Product):
             ("POST", f"{pr}/merge", self._merge),
             ("POST", f"{pr}/decline", self._decline),
             ("POST", f"{pr}/reopen", self._reopen),
+            ("POST", f"{pr}/comments", self._add_comment),
+            ("GET", comment, self._get_comment),
+            ("PUT", comment, self._change_comment),
+            ("DELETE", comment, self._delete_comment),
+            ("PUT", report, self._put_report),
+            ("GET", report, self._get_report),
+            ("DELETE", f"{report}/annotations", self._clear_annotations),
+            ("POST", f"{report}/annotations", self._add_annotations),
+            ("GET", f"{report}/annotations", self._get_annotations),
         )
         for route in for_everybody:
             self.route(*route)
@@ -298,6 +313,84 @@ class Bitbucket(Product):
         self._add_activity(pr, "REOPENED", request.user)
         return self._pr_json(pr)
 
+    # --- comments
+
+    def _add_comment(self, request: Request, number: str) -> Any:
+        pr = self.pull_request(number)
+        comment = Comment(self.new_id(), request.user, _comment_text(request))
+        pr.comments[comment.id] = comment
+        self._add_activity(pr, "COMMENTED", request.user, comment=self._comment_json(comment))
+        return Response(self._comment_json(comment), 201)
+
+    def _comment(self, number: str, comment: str) -> tuple[PullRequest, Comment]:
+        pr = self.pull_request(number)
+        if int(comment) not in pr.comments:
+            raise ApiError(404, "The comment does not exist")
+        return pr, pr.comments[int(comment)]
+
+    def _get_comment(self, _: Request, number: str, comment: str) -> Any:
+        return self._comment_json(self._comment(number, comment)[1])
+
+    def _change_comment(self, request: Request, number: str, comment: str) -> Any:
+        pr, found = self._comment(number, comment)
+        if request.user != found.author:
+            raise ApiError(401, "You are not permitted to update this comment")
+        if request.json().get("version") != found.version:
+            raise ApiError(409, "The comment is out of date")
+        found.text, found.version = _comment_text(request), found.version + 1
+        for activity in pr.activities:
+            if activity.get("comment", {}).get("id") == found.id:
+                activity["comment"] = self._comment_json(found)
+        return self._comment_json(found)
+
+    def _delete_comment(self, _: Request, number: str, comment: str) -> Response:
+        pr, found = self._comment(number, comment)
+        del pr.comments[found.id]
+        pr.activities = [a for a in pr.activities if a.get("comment", {}).get("id") != found.id]
+        return Response(status=204)
+
+    # --- builds and reports
+
+    def _add_build(self, request: Request, commit: str) -> Response:
+        build = request.json()
+        if missing := {"key", "state", "url"} - {name for name, value in build.items() if value}:
+            raise ApiError(400, f"{', '.join(sorted(missing))} is needed")
+        self.builds.setdefault(self._resolve(commit), {})[build["key"]] = build
+        return Response(status=204)
+
+    def _get_build(self, request: Request, commit: str) -> Any:
+        build = self.builds.get(commit, {}).get(request.query.get("key", ""))
+        if build is None:
+            raise ApiError(404, "No such build")
+        return build
+
+    def _put_report(self, request: Request, commit: str, key: str) -> Any:
+        report = request.json()
+        if not report.get("title") or len(report.get("data", ())) > 6:
+            raise ApiError(400, "A report has a title and at most six facts")
+        self.reports[self._resolve(commit), key] = report | {"key": key, "createdDate": now_ms()}
+        return self.reports[commit, key]
+
+    def _get_report(self, _: Request, commit: str, key: str) -> Any:
+        if (commit, key) not in self.reports:
+            raise ApiError(404, "No such report")
+        return self.reports[commit, key]
+
+    def _clear_annotations(self, _: Request, commit: str, key: str) -> Response:
+        self.annotations.pop((commit, key), None)
+        return Response(status=204)
+
+    def _add_annotations(self, request: Request, commit: str, key: str) -> Response:
+        self._get_report(request, commit, key)
+        annotations = self.annotations.setdefault((commit, key), [])
+        annotations += request.json()["annotations"]
+        if len(annotations) > 1000:
+            raise ApiError(400, "A report has at most a thousand annotations")
+        return Response(status=204)
+
+    def _get_annotations(self, _: Request, commit: str, key: str) -> Any:
+        return {"annotations": self.annotations.get((commit, key), [])}
+
     # --- settings, for an administrator
 
     def _list_webhooks(self, request: Request) -> Any:
@@ -352,12 +445,25 @@ class Bitbucket(Product):
             "participants": [],
         }  # fmt: skip
 
+    def _comment_json(self, comment: Comment) -> dict[str, Any]:
+        return {
+            "id": comment.id, "version": comment.version, "text": comment.text,
+            "author": self._user_json(comment.author), "severity": "NORMAL", "state": "OPEN",
+        }  # fmt: skip
+
 
 def _require_version(pr: PullRequest, version: object, state: str = "OPEN") -> None:
     if pr.state != state:
         raise ApiError(409, f"The pull request is {pr.state} already")
     if str(version) != str(pr.version):
         raise ApiError(409, "The pull request is out of date", exceptionName=_OUT_OF_DATE)
+
+
+def _comment_text(request: Request) -> str:
+    text = str(request.json()["text"])
+    if not 0 < len(text) <= 32_768:
+        raise ApiError(400, "A comment has from 1 to 32768 characters")
+    return text
 
 
 def _ref_json(branch: str, commit: str) -> dict[str, Any]:

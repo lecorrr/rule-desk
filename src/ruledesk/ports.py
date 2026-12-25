@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Protocol
 
 from ruledesk.core.change import Change, DeliveryState, Rollout, Stage, Target
-from ruledesk.core.flow import InForce
+from ruledesk.core.flow import InForce, PullRequest
 from ruledesk.core.model import RuleSet
+from ruledesk.core.reading import Files, Problem
 from ruledesk.core.replay import Comparison
 from ruledesk.core.text import Blocks
 from ruledesk.errors import RuleDeskError
@@ -162,3 +164,60 @@ class Registry(Protocol):
 class DeskLock(Protocol):
     def check(self) -> None:
         """Raises when the lock is lost."""
+
+
+# --- the products
+
+
+class BuildState(StrEnum):
+    RUNNING = "INPROGRESS"
+    PASSED = "SUCCESSFUL"
+    FAILED = "FAILED"
+
+
+@dataclass(frozen=True, slots=True)
+class Build:
+    """One line in the list of builds of a commit. The desk has two: the check and the approval."""
+
+    key: str
+    name: str
+    state: BuildState
+    description: str
+    url: str
+
+
+@dataclass(frozen=True, slots=True)
+class Report:
+    """The result of a check beside the code, with every remark at its line."""
+
+    title: str
+    passed: bool
+    details: str
+    facts: Sequence[tuple[str, str]]
+    problems: Sequence[Problem]
+    remarks: Sequence[Problem]
+    url: str
+
+
+class CodeHost(Protocol):
+    """Bitbucket, one repository."""
+
+    def main(self) -> str:
+        """The commit at the head of the main branch."""
+
+    def open_pull_requests(self) -> list[int]: ...
+
+    def pull_request(self, number: int) -> PullRequest | None:
+        """None: it was deleted."""
+
+    def files(self, commit: str) -> Files: ...
+
+    def contains(self, commit: str, older: str) -> bool:
+        """Whether `older` is `commit` or one of its ancestors."""
+
+    def show_builds(self, commit: str, builds: Sequence[Build]) -> None: ...
+
+    def show_report(self, commit: str, report: Report) -> None: ...
+
+    def comment(self, number: int, blocks: Blocks, known: int | None) -> int:
+        """Writes the one comment of the desk, or brings it up to date. Returns its id."""

@@ -137,5 +137,10 @@ class Person:
         where = f"{self._repository}/pull-requests/{number}/{how}"
         self._bitbucket.call("POST", where, {}, version=self._pull_request(number)["version"])
 
+    def comments_in(self, number: int) -> list[str]:
+        where = f"{self._repository}/pull-requests/{number}/activities"
+        activities = self._bitbucket.get(where, limit=1000)["values"]
+        return [a["comment"]["text"] for a in activities if a["action"] == "COMMENTED"]
+
     def _pull_request(self, number: int) -> Any:
         return self._bitbucket.get(f"{self._repository}/pull-requests/{number}")
