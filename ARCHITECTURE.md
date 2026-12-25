@@ -116,7 +116,7 @@ A row may use the rows below it and never one above. The engine and the desk do 
 | `desk/` | three loops and the lock that makes this desk the only one (`service`, `loops`): before the merge (`reviewing`, `checking`), after it (`deploying`), what people get to read (`notifying`). Beside them the record of every step (`records`), webhooks (`webhooks`), and what a person does by hand (`operating`) |
 | `adapters/` | one outside thing per file: `bitbucket`, `jira`, `confluence`, `environment` (a bank's database), `registry` (the desk's own). `rest` and `oracle` hold what those share, `replaying` spreads a replay over processes, `administration` sets the products up, `addresses` knows where people find a page, `terminal` prints |
 | `ports.py` | what the desk needs from the outside, as protocols |
-| `core/` | all that can be decided without asking anybody: the rule language (`model`, `reading`), a decision (`deciding`), the lint and the ceiling (`lint`), the replay (`replay`), the example cases (`examples`), the policy (`policy`), a whole check (`inspecting`), the verdict of a watch (`watching`), the next step of a change (`change`, `flow`), and every text that people read (`text`, `messages`, `answers`) |
+| `core/` | all that can be decided without asking anybody: the rule language (`model`, `reading`), a decision (`deciding`), the lint and the ceiling (`lint`), the replay (`replay`), the example cases (`examples`), the policy (`policy`), a whole check (`inspecting`), the verdict of a watch (`watching`), the next step of a change (`change`, `flow` until the merge, `releasing` after it), and every text that people read (`text`, `messages`, `answers`) |
 | `errors.py` | the base of all errors that a person can do something about |
 
 `import-linter` enforces it, with three rules more: the core has no input, output or clock; the desk knows its
@@ -163,8 +163,9 @@ request was opened again, because Bitbucket sends nothing for it.
 is that every write names the revision it has read, and that production refuses a switch from other rules than
 the expected ones. Two desks would be slower, not wrong.
 
-**The next step is a pure function.** `core/flow.py` gets all that is known about a change and returns one
-step. The desk carries it out and asks again. That is what makes every kill and every order testable.
+**The next step is a pure function.** `core/flow.py` and `core/releasing.py` get all that is known about a
+change and return one step. The desk carries it out and asks again. That is what makes every kill and every
+order testable.
 
 **Production first, people second.** The watch rolls rules back with the bank's database and the registry,
 whatever the three products do. They hear of it when they answer again.
@@ -218,7 +219,7 @@ Trust ends where data comes in: from the repository (rules, lists, cases, policy
 | A title full of markup in a comment or a page | Text becomes blocks, and each adapter escapes for its own product | `adapters/test_markup.py` |
 | A change that no month of history shows | The largest payment that could pass without a person is computed from the rules, and has a threshold | `core/test_lint.py`, `core/test_policy.py` |
 | Many small payments, each under its limit | Daily limits are counted while the client's row is locked | `engine/test_engine.py` |
-| Somebody uses the desk's password for the bank to put rules in force | **Not prevented, but noticed.** The bank's database keeps every switch, and that password cannot remove one. The desk compares them with its releases: `/healthz` fails within a minute, and `rule-desk status` says what to do | `core/test_flow_releases.py`, `desk/test_any_order.py` |
+| Somebody uses the desk's password for the bank to put rules in force | **Not prevented, but noticed.** The bank's database keeps every switch, and that password cannot remove one. The desk compares them with its releases: `/healthz` fails within a minute, and `rule-desk status` says what to do | `core/test_releasing.py`, `desk/test_any_order.py` |
 | A rollback brings back something else | The database refuses rules other than those the release has replaced | `contract/test_environment.py` |
 | Somebody uses the desk's token for the products | It can turn the builds green, and somebody could merge. The desk makes no release of what it has not let through itself. Keep its account off the lists in the policy | `core/test_flow.py` |
 | A setting points test and production at one database | The desk refuses to start | `test_settings.py` |

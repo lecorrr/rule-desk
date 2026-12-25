@@ -9,8 +9,8 @@ from samples import repository, rules_file
 from world import fake_world
 
 from ruledesk.core.change import Stage
-from ruledesk.core.flow import CannotAbortError
 from ruledesk.core.reading import UnreadableError
+from ruledesk.core.releasing import CannotAbortError
 from ruledesk.desk.operating import (
     CommandError,
     abort,

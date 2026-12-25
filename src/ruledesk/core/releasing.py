@@ -1,0 +1,207 @@
+"""The next step of a release: test, a window in production, the watch, and the way back.
+
+As in `flow`, nothing is done here, and every step can be done again without harm.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime
+
+from ruledesk.core.change import (
+    BEFORE_MERGE,
+    FINISHED,
+    UNDER_WAY,
+    Change,
+    Release,
+    Rollout,
+    Stage,
+)
+from ruledesk.core.flow import (
+    InForce,
+    MoveTo,
+    RollBack,
+    RollOutToProduction,
+    RollOutToTest,
+    Step,
+)
+from ruledesk.core.model import KYIV
+from ruledesk.core.policy import POLICY_FILE, Policy
+from ruledesk.core.text import documents, of_documents
+from ruledesk.core.watching import Judgement, Verdict
+from ruledesk.errors import RuleDeskError
+
+
+@dataclass(frozen=True, slots=True)
+class Trial:
+    """How the release does on test."""
+
+    decided: int
+    unproven: int
+    """Documents that the engine on test decided otherwise than a replay does."""
+
+
+def displaced(rollout: Rollout, in_force: InForce, where: str) -> MoveTo | None:
+    """The end of a change when somebody switched the rules past the desk. None: they are still in
+    force. A rollback is no such case, see `rolled_back`."""
+    if in_force.switch == rollout.switch:
+        return None
+    return MoveTo(Stage.ABORTED, (f"{where} діють уже інші правила: {in_force.reason}",))
+
+
+def rolled_back(changes: Iterable[Change], in_force: InForce) -> tuple[Change, MoveTo] | None:
+    """The change whose release was rolled back, if its record does not say so yet.
+
+    The database of the bank is where rules are rolled back: by the desk, or by a person with a
+    command that works without the desk. The record follows.
+    """
+    for change in changes:
+        release = change.release
+        if release is None or release.number != in_force.rolled_back:
+            continue
+        if change.stage is not Stage.ROLLED_BACK:
+            return change, MoveTo(Stage.ROLLED_BACK, (in_force.reason,))
+    return None
+
+
+class CannotAbortError(RuleDeskError):
+    """Says to the person who tried what they can do instead."""
+
+
+def aborted_by_hand(change: Change, why: str) -> MoveTo:
+    """The end that a person gives to a change that is merged and not yet in production."""
+    if change.stage in BEFORE_MERGE:
+        raise CannotAbortError("ще не злито: відхиліть пул-реквест у Bitbucket")
+    if change.stage is Stage.WATCH:
+        raise CannotAbortError("правила вже у проді: їх повертає `rule-desk rollback`")
+    if change.stage in FINISHED:
+        raise CannotAbortError("уже закінчилося")
+    return MoveTo(Stage.ABORTED, (f"зупинено вручну: {why}",))
+
+
+def aborted_too_late(changes: Iterable[Change], in_force: InForce) -> Change | None:
+    """The change that a person aborted in the very moment in which its rules went out. Nobody would
+    watch them any more, and nobody wants them there."""
+    for change in changes:
+        release = change.release
+        if release is not None and release.number == in_force.release:
+            return change if change.stage is Stage.ABORTED else None
+    return None
+
+
+def has_drifted(switches: Iterable[InForce], changes: Iterable[Change]) -> bool:
+    """Whether production has other rules now than the first ones and the releases account for.
+    Whoever has the password of the desk can put some there, without a check and an approval.
+
+    `switches` are all there were, the first one first.
+    """
+    ours = {change.release.number: change.release.digest for change in changes if change.release}
+    in_force = expected = None
+    replaced: dict[int, str | None] = {}
+    for switch in switches:
+        in_force = switch.digest
+        if switch.release is not None:
+            if ours.get(switch.release) == in_force:
+                replaced[switch.release] = expected
+                expected = in_force
+        elif switch.rolled_back is None:
+            expected = in_force  # the first rules
+        else:
+            expected = replaced.get(switch.rolled_back, expected)
+    return in_force != expected
+
+
+def ahead_of(change: Change, changes: Iterable[Change]) -> list[Change]:
+    """The releases before this one that have not come to their end, the oldest first."""
+    earlier = [
+        (other.release.number, other)
+        for other in changes
+        if other.stage in UNDER_WAY and other.release is not None
+    ]
+    own = _release(change).number
+    return [other for number, other in sorted(earlier, key=lambda pair: pair[0]) if number < own]
+
+
+def on_test(change: Change, ahead: Iterable[Change], trial: Trial | None) -> Step:
+    """`trial` is None until the release is in force on test."""
+    before = next((other for other in ahead if other.stage is Stage.TEST), None)
+    if trial is None:
+        if before is not None:
+            return MoveTo(Stage.TEST, (f"тестового середовища, там зараз {before.issue}",))
+        return RollOutToTest()
+    if trial.unproven:
+        why = f"рушій на тесті вирішив не за правилами: {documents(trial.unproven)}"
+        return MoveTo(Stage.ABORTED, (why,))
+    if trial.decided < _policy(change).test.documents:
+        return on_trial(change)
+    return MoveTo(Stage.SCHEDULED, ("вікна для змін у проді",))
+
+
+def on_trial(change: Change) -> MoveTo:
+    wanted = _policy(change).test.documents
+    return MoveTo(Stage.TEST, (f"{of_documents(wanted)} без розбіжностей із правилами",))
+
+
+def to_production(
+    change: Change, ahead: list[Change], in_force: InForce, policy: Policy, now: datetime
+) -> Step:
+    """`policy` is the one on the main branch now: a freeze can be announced after the merge."""
+    if ahead:
+        return MoveTo(Stage.SCHEDULED, (f"кінця попередньої зміни, {ahead[0].issue}",))
+    release = _release(change)
+    if in_force.release == release.number:
+        return RollOutToProduction()  # it was done, only not written down
+    if in_force.digest == release.digest:
+        return MoveTo(Stage.DONE, ("саме ці правила в проді вже діють",))
+    if in_force.digest != release.base:
+        why = "у проді діють не ті правила, з якими порівнювали, потрібен новий пул-реквест"
+        return MoveTo(Stage.ABORTED, (why,))
+    return _wait_for_window(change, policy, now)
+
+
+def is_emergency(change: Change) -> bool:
+    return change.check is not None and change.check.subject.is_emergency
+
+
+def without_policy(change: Change) -> MoveTo:
+    """The policy on the main branch cannot be read, so nobody knows whether there is a freeze."""
+    return MoveTo(change.stage, (f"{POLICY_FILE} без помилок в основній гілці",))
+
+
+def _wait_for_window(change: Change, policy: Policy, now: datetime) -> Step:
+    if is_emergency(change):
+        return RollOutToProduction()
+    opening = policy.next_opening(now)
+    if opening == now:
+        return RollOutToProduction()
+    if opening is None:
+        return MoveTo(Stage.SCHEDULED, ("вікна для змін, якого немає в політиці на рік уперед",))
+    at = f"{opening.astimezone(KYIV):%d.%m.%Y %H:%M}"
+    return MoveTo(Stage.SCHEDULED, (f"вікна для змін у проді, {at}",))
+
+
+def in_production(change: Change, judgement: Judgement) -> Step:
+    if judgement.verdict is Verdict.ROLL_BACK:
+        return RollBack(judgement.reasons)
+    if judgement.verdict is Verdict.KEEP:
+        return MoveTo(Stage.DONE, ("усе пішло за прогнозом",))
+    return under_watch(change)
+
+
+def under_watch(change: Change) -> MoveTo:
+    watch = _policy(change).watch
+    still = f"{watch.minutes} хв і {of_documents(watch.documents)} без несподіванок"
+    return MoveTo(Stage.WATCH, (still,))
+
+
+def _release(change: Change) -> Release:
+    if change.release is None:
+        raise ValueError(f"pull request {change.pull_request} has no release")
+    return change.release
+
+
+def _policy(change: Change) -> Policy:
+    if change.check is None or change.check.policy is None:
+        raise ValueError(f"pull request {change.pull_request} was never checked")
+    return change.check.policy

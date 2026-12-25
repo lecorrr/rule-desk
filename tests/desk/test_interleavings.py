@@ -20,7 +20,7 @@ from samples import repository, rules_file
 from world import AUTHOR, REVIEWER
 
 from ruledesk.core.change import Stage
-from ruledesk.core.flow import CannotAbortError
+from ruledesk.core.releasing import CannotAbortError
 from ruledesk.desk.operating import abort
 
 

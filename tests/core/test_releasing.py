@@ -15,19 +15,22 @@ from ruledesk.core.change import (
     Stage,
 )
 from ruledesk.core.flow import (
-    CannotAbortError,
     InForce,
     MoveTo,
     RollBack,
     RollOutToProduction,
     RollOutToTest,
     Step,
+    expected_base,
+)
+from ruledesk.core.policy import Freeze
+from ruledesk.core.releasing import (
+    CannotAbortError,
     Trial,
     aborted_by_hand,
     aborted_too_late,
     ahead_of,
     displaced,
-    expected_base,
     has_drifted,
     in_production,
     is_emergency,
@@ -36,7 +39,6 @@ from ruledesk.core.flow import (
     to_production,
     without_policy,
 )
-from ruledesk.core.policy import Freeze
 from ruledesk.core.watching import Judgement, Verdict
 
 

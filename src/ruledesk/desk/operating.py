@@ -6,10 +6,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from ruledesk.core.change import Change, Rollout
-from ruledesk.core.flow import InForce, aborted_by_hand
+from ruledesk.core.flow import InForce
 from ruledesk.core.inspecting import inspect
 from ruledesk.core.model import RuleSet
 from ruledesk.core.reading import UnreadableError
+from ruledesk.core.releasing import aborted_by_hand
 from ruledesk.desk.records import Records
 from ruledesk.errors import RuleDeskError
 from ruledesk.ports import Addresses, CodeHost, Registry, RuleStore

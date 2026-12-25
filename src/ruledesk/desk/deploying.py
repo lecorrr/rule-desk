@@ -10,13 +10,11 @@ import logging
 from datetime import date, datetime
 
 from ruledesk.core.change import UNDER_WAY, Change, Release, Rollout, Stage
-from ruledesk.core.flow import (
-    InForce,
-    MoveTo,
-    RollBack,
-    RollOutToProduction,
-    RollOutToTest,
-    Step,
+from ruledesk.core.flow import InForce, MoveTo, RollBack, RollOutToProduction, RollOutToTest, Step
+from ruledesk.core.model import KYIV, RuleSet
+from ruledesk.core.policy import POLICY_FILE, Policy
+from ruledesk.core.reading import UnreadableError, read_model
+from ruledesk.core.releasing import (
     Trial,
     aborted_too_late,
     ahead_of,
@@ -31,9 +29,6 @@ from ruledesk.core.flow import (
     under_watch,
     without_policy,
 )
-from ruledesk.core.model import KYIV, RuleSet
-from ruledesk.core.policy import POLICY_FILE, Policy
-from ruledesk.core.reading import UnreadableError, read_model
 from ruledesk.core.replay import Comparison
 from ruledesk.core.watching import Observation, judge
 from ruledesk.desk.loops import Round
