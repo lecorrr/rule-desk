@@ -111,6 +111,7 @@ type = "layers"
 layers = [
     "lab",
     "ruledesk.cli | ruledesk.engine_program",
+    "ruledesk.wiring",
     "ruledesk.settings",
     "ruledesk.serving | ruledesk.logs",
     "ruledesk.desk | ruledesk.engine",

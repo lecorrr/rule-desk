@@ -23,13 +23,73 @@ import pytest
 from bank import Bank, recent
 from changes import NEW
 from samples import iban, repository
+from world import ADMIN, AUTHOR, DESK, World, fake_world
 
+from lab.fakes.confluence import HOME
+from lab.fakes.web import serve
 from ruledesk.adapters.oracle import Login
+from ruledesk.adapters.registry import OracleRegistry
 from ruledesk.cli import main
+from ruledesk.desk.service import Desk
 from ruledesk.engine_program import main as engine_main
 
 BIN = Path(sys.executable).parent
 LAB_RULES = Path(__file__).parents[1] / "lab" / "rules"
+SECRET = "s" * 32
+
+
+@pytest.fixture
+def world() -> Iterator[World]:
+    found = fake_world(repository())
+    yield found
+    found.close()
+
+
+@pytest.fixture
+def desk(
+    monkeypatch: pytest.MonkeyPatch,
+    logins: Mapping[str, Login],
+    bank: Bank,
+    registry: OracleRegistry,
+    world: World,
+) -> Iterator[pytest.MonkeyPatch]:
+    """The settings of a desk whose products answer over HTTP."""
+    assert world.fakes is not None
+    servers = [serve(fake, "127.0.0.1", 0) for fake in world.fakes]
+    jira, bitbucket, confluence = (f"http://127.0.0.1:{one.server_port}" for one in servers)
+    login, own = logins["desk"], logins["registry"]
+    token = world.tokens[DESK]
+    variables = {
+        "PRODUCTION_DSN": login.dsn,
+        "PRODUCTION_PASSWORD": login.password,
+        "TEST_DSN": login.dsn.replace("127.0.0.1", "localhost"),
+        "TEST_PASSWORD": login.password,
+        "REGISTRY_DSN": own.dsn,
+        "REGISTRY_PASSWORD": own.password,
+        "JIRA_URL": jira,
+        "JIRA_TOKEN": token,
+        "JIRA_SECRET": SECRET,
+        "JIRA_PROJECT": "RULE",
+        "JIRA_STATUSES": json.dumps({"approval": "Чекає погодження", "approved": "Погоджено"}),
+        "BITBUCKET_URL": bitbucket,
+        "BITBUCKET_TOKEN": token,
+        "BITBUCKET_SECRET": SECRET,
+        "BITBUCKET_PROJECT": "RULES",
+        "BITBUCKET_REPOSITORY": "posting",
+        "CONFLUENCE_URL": confluence,
+        "CONFLUENCE_TOKEN": token,
+        "CONFLUENCE_SPACE": "RULES",
+        "CONFLUENCE_HOME_PAGE": HOME,
+        "WEBHOOKS_ADDRESS": "127.0.0.1:0",
+        "OPS_ADDRESS": "127.0.0.1:0",
+        "POLL_SECONDS": "5",
+    }
+    for name, value in variables.items():
+        monkeypatch.setenv(f"RULE_DESK_{name}", value)
+    yield monkeypatch
+    for server in servers:
+        server.shutdown()
+        server.server_close()
 
 
 def until[T](look: Callable[[], T | None], seconds: float = 20) -> T:
@@ -106,6 +166,53 @@ def test_the_engine_decides_until_a_signal_stops_it(
         assert engine.stop() == 0
 
 
+def test_the_desk_works_until_a_signal_stops_it(
+    desk: pytest.MonkeyPatch, bank: Bank, world: World, tmp_path: Path
+) -> None:
+    assert main(["bootstrap"]) == 0
+    desk.setenv("RULE_DESK_ADMIN_JIRA_TOKEN", world.tokens[ADMIN])
+    author = world.person(AUTHOR)
+    with started(tmp_path, "rule-desk", "run") as refused:
+        assert refused.process.wait(20) == 2, "it started with the token of an administrator"
+    desk.delenv("RULE_DESK_ADMIN_JIRA_TOKEN")
+    with started(tmp_path, "rule-desk", "run") as running:
+        issue = author.open_issue("Підняти ліміт")
+        number = author.propose(
+            f"{issue} Підняти ліміт", "more", repository("2 000.00") | {"cases.yaml": "cases: 1\n"}
+        )
+        comments = until(lambda: author.comments_in(number))
+        assert "Перевірка знайшла помилки" in comments[0]
+        ops = running.address("ops")
+        assert httpx.get(f"{ops}/healthz").json() == {"problems": []}
+        assert httpx.post(f"{running.address('webhooks')}/webhooks/jira").status_code == 401
+        assert running.log()[0]["message"] == f"rule-desk {version('rule-desk')}"
+        assert running.stop() == 0
+        assert {line["level"] for line in running.log()} == {"info"}
+
+
+def test_a_desk_without_rules_says_what_comes_first(
+    desk: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["run"]) == 1
+    assert "rule-desk bootstrap" in capsys.readouterr().err
+
+
+# --- setting up
+
+
+def test_bootstrap_can_be_repeated_and_overwrites_nothing(
+    desk: pytest.MonkeyPatch, bank: Bank, world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["bootstrap"]) == 0
+    in_force = bank.environment.in_force()
+    assert in_force is not None
+    assert (in_force.switch, in_force.reason) == (1, "перші правила")
+    world.person(AUTHOR).commit("main", {"rules.yaml": "rules: []\n"}, "Зіпсовано")
+    assert main(["bootstrap"]) == 0
+    assert capsys.readouterr().out.count(in_force.digest[:12]) == 4, "twice, for test and for prod"
+    assert bank.environment.in_force() == in_force
+
+
 # --- questions
 
 
@@ -144,3 +251,30 @@ def test_the_rules_of_the_lab_are_in_order(capsys: pytest.CaptureFixture[str]) -
 def test_the_engine_names_a_setting_that_is_missing(capsys: pytest.CaptureFixture[str]) -> None:
     assert engine_main([]) == 2
     assert "rule-engine: RULE_ENGINE_DATABASE: Field required" in capsys.readouterr().err
+
+
+def test_a_desk_that_fails_logs_why_and_ends(
+    desk: pytest.MonkeyPatch, bank: Bank, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whoever started it starts it again."""
+    bank.start(NEW)
+
+    def fail(*_: object) -> None:
+        raise ZeroDivisionError("a bug")
+
+    desk.setattr(Desk, "run", fail)
+    assert main(["run"]) == 1
+    last = json.loads("".join(capsys.readouterr()).splitlines()[-1])
+    assert (last["level"], last["message"]) == ("error", "the desk stops")
+    assert "ZeroDivisionError: a bug" in str(last)
+
+
+def test_an_unexpected_error_keeps_its_traceback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def broken(*_: object) -> None:
+        raise KeyError("a bug")
+
+    monkeypatch.setattr("ruledesk.cli.inspect", broken)
+    with pytest.raises(KeyError, match="a bug"):
+        main(["check", str(tmp_path)])

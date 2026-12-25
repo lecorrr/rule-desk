@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 from argparse import Namespace
 from collections.abc import Callable, Sequence
@@ -10,14 +11,26 @@ from pathlib import Path
 
 import oracledb
 
-from ruledesk import __version__
+from ruledesk import __version__, logs, wiring
+from ruledesk.adapters.terminal import plain
+from ruledesk.core import answers
 from ruledesk.core.inspecting import inspect, is_ours
 from ruledesk.core.reading import Files
+from ruledesk.core.text import Blocks
+from ruledesk.desk import operating
 from ruledesk.desk.operating import CommandError
+from ruledesk.desk.webhooks import webhooks_app
 from ruledesk.errors import RuleDeskError
+from ruledesk.ports import RuleStore
+from ruledesk.serving import HttpServer, ops_app, stop_on_signal
 from ruledesk.settings import (
+    DeskSettings,
     SettingsError,
+    SetupSettings,
+    load,
 )
+
+log = logging.getLogger(__name__)
 
 _EXPECTED = (RuleDeskError, oracledb.Error)
 """Shown as one line. Any other error is a bug and keeps its traceback."""
@@ -49,8 +62,10 @@ def _parser() -> argparse.ArgumentParser:
         added.set_defaults(command=command)
         return added
 
+    add("run", _run, "працювати, доки не зупинять")
     check = add("check", _check, "перевірити файли правил у теці, без мережі й баз")
     check.add_argument("folder", type=Path, metavar="тека")
+    add("bootstrap", _bootstrap, "ввести в дію перші правила там, де їх ще немає")
     return parser
 
 
@@ -62,7 +77,43 @@ def _print_error(text: str) -> None:
     print(f"rule-desk: {text}", file=sys.stderr)  # noqa: T201
 
 
+# --- the desk
+
+
+def _run(_: Namespace) -> int:
+    settings = load(DeskSettings)
+    logs.set_up(settings.log_level, settings.log_format)
+    log.info("rule-desk %s", __version__)
+    stop = stop_on_signal()
+    secrets = {
+        "jira": settings.jira.secret.get_secret_value(),
+        "bitbucket": settings.bitbucket.secret.get_secret_value(),
+    }
+    try:
+        with wiring.desk(settings) as (desk, bank):
+            operating.require_rules(bank.test, bank.production)
+            app = webhooks_app(secrets, desk.wake)
+            webhooks = HttpServer("webhooks", app, settings.webhooks_address)
+
+            def problems() -> list[str]:
+                not_served = [] if webhooks.is_alive else ["webhooks are not served"]
+                return desk.problems() + not_served
+
+            with webhooks, HttpServer("ops", ops_app(problems), settings.ops_address):
+                desk.run(stop)
+    except _EXPECTED:
+        raise
+    except Exception:
+        log.exception("the desk stops")
+        return 1
+    return 0
+
+
 # --- what a person asks
+
+
+def _rules_in_force(test: RuleStore, production: RuleStore) -> Blocks:
+    return answers.in_force({"прод": production.in_force(), "тест": test.in_force()})
 
 
 def _check(args: Namespace) -> int:
@@ -86,3 +137,18 @@ def _files_in(folder: Path) -> Files:
         for name, path in sorted(paths.items())
         if is_ours(name) and path.is_file()
     }
+
+
+# --- what a person does
+
+
+def _bootstrap(_: Namespace) -> int:
+    settings = load(DeskSettings, allowed=SetupSettings)
+    with (
+        wiring.repository(settings) as code,
+        wiring.environment(settings.test.login) as test,
+        wiring.environment(settings.production.login) as production,
+    ):
+        operating.bootstrap(code, test, production)
+        _print(plain(_rules_in_force(test, production)))
+    return 0
