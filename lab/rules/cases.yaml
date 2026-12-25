@@ -1,0 +1,65 @@
+# Документи, про які домовилися. Перевірка не пропустить зміну, після якої хоч один із них
+# вирішується інакше: тоді або правило неправильне, або домовленість треба змінити тут само.
+
+cases:
+  - title: ПДВ проходить без людини
+    document:
+      client: "99100001"
+      payee_iban: UA620000000000000000000000001
+      payee_tax_id: "99000001"
+      amount: 640 000.00
+      purpose: Сплата ПДВ за листопад 2026
+      submitted: 2026-12-14 16:40
+    expect: {action: post, rule: budget}
+
+  - title: Ніч податкам не заважає
+    document:
+      client: "99100001"
+      payee_iban: UA620000000000000000000000001
+      payee_tax_id: "99000001"
+      amount: 640 000.00
+      purpose: Сплата ПДВ за листопад 2026
+      submitted: 2026-12-14 23:40
+    expect: {action: post, rule: budget}
+
+  - title: Поворотну фінансову допомогу читає людина, хоч яка сума
+    document:
+      client: "99100001"
+      payee_iban: UA070000020000000000000200001
+      payee_tax_id: "99200001"
+      amount: 900.00
+      purpose: Повернення поворотної фінансової допомоги, без ПДВ
+      submitted: 2026-12-14 11:00
+    known: {payee_paid_days_ago: 400}
+    expect: {action: review, rule: risky-purpose}
+
+  - title: Латинські літери в призначенні не допомагають
+    document:
+      client: "99100001"
+      payee_iban: UA070000020000000000000200001
+      payee_tax_id: "99200001"
+      amount: 900.00
+      purpose: Фiнaнcoва дoпoмoга
+      submitted: 2026-12-14 11:00
+    expect: {action: review, rule: risky-purpose}
+
+  - title: Другий такий самий платіж за годину
+    document:
+      client: "99100001"
+      payee_iban: UA070000020000000000000200001
+      payee_tax_id: "99200001"
+      amount: 12 000.00
+      purpose: Оплата за папір згідно рахунку 118
+      submitted: 2026-12-14 11:00
+    known: {payee_paid_days_ago: 400, same_payment_hours_ago: 0}
+    expect: {action: review, rule: repeated}
+
+  - title: Новому отримувачу великих сум без людини не буває
+    document:
+      client: "99100001"
+      payee_iban: UA070000020000000000000200001
+      payee_tax_id: "99200001"
+      amount: 48 000.00
+      purpose: Оплата за меблі згідно рахунку 7
+      submitted: 2026-12-14 11:00
+    expect: {action: review}

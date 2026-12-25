@@ -17,6 +17,7 @@ from samples import iban, repository
 from ruledesk.cli import main
 
 BIN = Path(sys.executable).parent
+LAB_RULES = Path(__file__).parents[1] / "lab" / "rules"
 
 
 @pytest.mark.parametrize("name", ["rule-desk"])
@@ -52,3 +53,8 @@ def test_check_needs_nothing_but_the_files(
     assert [line.split(":")[0] for line in problems] == ["cases.yaml", "rules.yaml"]
     assert main(["check", str(tmp_path / "nowhere")]) == 1
     assert "nowhere немає" in capsys.readouterr().err
+
+
+def test_the_rules_of_the_lab_are_in_order(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["check", str(LAB_RULES)]) == 0
+    assert capsys.readouterr().out == "Помилок немає.\n"
