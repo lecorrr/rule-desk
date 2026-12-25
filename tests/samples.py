@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from hypothesis import strategies as st
 
 from lab.bank import world as bank_world
-from ruledesk.core.deciding import Case
+from ruledesk.core.deciding import Case, Posted
 from ruledesk.core.model import Conditions, Document, Facts, RuleSet
 
 NOON = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
@@ -93,6 +93,8 @@ FILES = {"rules.yaml": RULES, "lists/treasury.yaml": TREASURY, "README.md": "# �
 _CLIENTS = ("11111111", "11111112", "11111113")
 _PAYEES = ("22222221", "22222222", "22222223")
 _LIMITS = ("100.00", "500.00", "1 000.00", "5 000.00")
+_AMOUNTS = (1, 9_999, 10_000, 10_001, 50_000, 50_001, 100_000, 100_001, 500_000, 500_001)
+_WORDS = ("оплата", "оренда", "заробітна", "плата", "аванс", "кредиту", "Kредит", "за", "2026")
 _TERMS = ("оренд", "орен", "заробітн плат", "плат", "аванс", "кредит", "опл за")
 _TIMES = ("00:00-08:00", "08:00-12:00", "08:00-20:00", "12:00-13:00", "18:00-23:59")
 
@@ -161,6 +163,49 @@ RULE_SETS = st.builds(
     ),
     _LISTS,
 )
+
+_MOMENTS = st.sampled_from(
+    [
+        NOON + timedelta(days=days, hours=hours)
+        for days in (-2, 0, 3)  # Monday, Wednesday, Saturday
+        for hours in (-9, -4, 0, 7)
+    ]
+)
+
+DOCUMENTS = st.builds(
+    document,
+    client_code=st.sampled_from(_CLIENTS),
+    payee_iban=st.integers(1, 3).map(iban),
+    payee_tax_id=st.sampled_from(_PAYEES),
+    amount=st.sampled_from(_AMOUNTS),
+    purpose=st.lists(st.sampled_from(_WORDS), min_size=1, max_size=4).map(" ".join),
+    channel=st.sampled_from(("web", "file", "api")),
+    submitted_at=_MOMENTS,
+)
+
+
+def _with_facts(found: Document, paid_days: float | None, same_hours: float | None) -> Case:
+    def ago(**span: float) -> datetime:
+        return found.submitted_at - timedelta(**span)
+
+    return Case(
+        found,
+        Facts(
+            payee_paid_since=None if paid_days is None else ago(days=paid_days),
+            same_payment_at=None if same_hours is None else ago(hours=same_hours),
+        ),
+    )
+
+
+CASES = st.builds(
+    _with_facts,
+    DOCUMENTS,
+    st.sampled_from((None, 0.5, 1, 9.9, 10, 30, 400)),
+    st.sampled_from((None, 0.1, 1, 1.1, 24, 25)),
+)
+
+
+POSTED = st.builds(Posted, st.sampled_from((0, *_AMOUNTS)), st.integers(0, 4))
 
 
 def condition_names() -> set[str]:
