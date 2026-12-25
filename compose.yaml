@@ -225,6 +225,17 @@ services:
       LAB_HISTORY_DAYS: ${HISTORY_DAYS:-30}
       LAB_DOCUMENTS_PER_DAY: ${DOCUMENTS_PER_DAY:-6000}
 
+  demo:
+    <<: *lab
+    profiles: [tools]
+    restart: "no"
+    command: python -m lab.demo
+    environment:
+      <<: *lab-settings
+      LAB_JIRA_URL: http://fake-atlassian:8080
+      LAB_BITBUCKET_URL: http://fake-atlassian:7990
+      LAB_CONFLUENCE_URL: http://fake-atlassian:8090
+
 volumes:
   oracle-data:
   fakes-state:

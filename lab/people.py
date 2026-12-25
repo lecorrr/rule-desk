@@ -92,6 +92,11 @@ class Person:
         found = self._jira.get(f"/rest/api/2/issue/{issue}/comment")
         return [comment["body"] for comment in found["comments"]]
 
+    def labelled(self, label: str) -> list[str]:
+        """The issues with a label, the latest first."""
+        jql = f'project = "{self._workspace.project}" AND labels = "{label}"'
+        return [one["key"] for one in self._jira.get("/rest/api/2/search", jql=jql)["issues"]]
+
     # --- Confluence
 
     def page(self, title: str) -> str:
@@ -136,6 +141,12 @@ class Person:
         if not made:
             raise ValueError(f"there is nothing to commit to {branch}")
         return made
+
+    def file(self, path: str, branch: str = "main") -> str:
+        found = self._content(path, self.head(branch))
+        if found is None:
+            raise LookupError(f"{branch} has no {path}")
+        return found
 
     def _put_file(self, path: str, form: Mapping[str, str]) -> str:
         parts = {name: (None, value.encode()) for name, value in form.items()}
