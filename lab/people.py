@@ -162,6 +162,9 @@ class Person:
     def decline(self, number: int) -> None:
         self._finish(number, "decline")
 
+    def reopen(self, number: int) -> None:
+        self._finish(number, "reopen")
+
     def delete(self, number: int) -> None:
         body = {"version": self._pull_request(number)["version"]}
         self._bitbucket.call("DELETE", f"{self._repository}/pull-requests/{number}", body)

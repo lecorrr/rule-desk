@@ -272,6 +272,11 @@ class InMemoryRegistry:
             row, failures=row.failures + 1, not_before=not_before
         )
 
+    def fingerprint(self) -> object:
+        """Something that differs whenever anything in here does."""
+        rows = {key: (row.revision, row.failures) for key, row in self._deliveries.items()}
+        return self._last_event, rows
+
     @contextmanager
     def desk_lock(self) -> Iterator[Any]:
         if self._is_locked:

@@ -1,0 +1,92 @@
+"""The check of a pull request: its files, and what they would have done to the past month."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+
+from ruledesk.core import messages
+from ruledesk.core.change import Check, Subject
+from ruledesk.core.flow import issue_key
+from ruledesk.core.inspecting import Inspection, inspect
+from ruledesk.core.lint import ceiling
+from ruledesk.core.model import KYIV, RuleSet
+from ruledesk.core.policy import POLICY_CHANGES, Impact, Policy
+from ruledesk.core.reading import Problem
+from ruledesk.ports import CodeHost, Environment, Registry, Replay
+
+
+class Checker:
+    def __init__(self, code: CodeHost, registry: Registry, production: Environment) -> None:
+        self._code = code
+        self._registry = registry
+        self._production = production
+
+    def check(self, title: str, subject: Subject) -> Check:
+        now = self._production.now()
+        found = inspect(self._code.files(subject.commit), self._code.files(subject.main))
+        problems = [*self._about_the_pull_request(title, subject), *found.problems]
+        impact = None
+        if not problems and found.rules is not None and found.policy is not None:
+            before = self._rules(subject.base)
+            if before.digest != found.rules.digest:
+                month = Replay(*_whole_days(now, found.policy), before, found.rules)
+                forecast = self._production.replay(month)
+                if forecast.unproven:
+                    problems.append(Problem("", 0, messages.unproven(forecast)))
+                else:
+                    impact = Impact(
+                        forecast=forecast,
+                        before=ceiling(before),
+                        after=ceiling(found.rules),
+                        policy_changes=found.policy_changes,
+                        is_emergency=subject.is_emergency,
+                    )
+        return Check(
+            subject=subject,
+            digest=found.rules.digest if found.rules else None,
+            problems=tuple(problems),
+            remarks=_remarks(found, subject.base),
+            impact=impact,
+            why_high=_why_high(found, impact),
+            policy=found.policy,
+            checked_at=now,
+        )
+
+    def _about_the_pull_request(self, title: str, subject: Subject) -> list[Problem]:
+        texts = []
+        if subject.issue is None:
+            key = issue_key(title)
+            texts.append(
+                f"задачі {key} немає в Jira"
+                if key
+                else "назва пул-реквеста має починатися з номера задачі: «RULE-12 Підняти ліміт»"
+            )
+        if not self._code.contains(subject.commit, subject.main):
+            texts.append("гілка відстала: влийте в неї основну, інакше прогноз буде не про те")
+        return [Problem("", 0, text) for text in texts]
+
+    def _rules(self, digest: str) -> RuleSet:
+        """The registry knows every release, and the bank the rules it had before the desk."""
+        return self._registry.rules(digest) or self._production.rules(digest)
+
+
+def _whole_days(now: datetime, policy: Policy) -> tuple[date, date]:
+    """Today is not over, so the last whole day is yesterday."""
+    yesterday = now.astimezone(KYIV).date() - timedelta(days=1)
+    return yesterday - timedelta(days=policy.replay.days - 1), yesterday
+
+
+def _remarks(found: Inspection, base: str) -> tuple[Problem, ...]:
+    """Rules that were rolled back or aborted are still on the main branch. A change that is built
+    on them brings them along, and its diff does not show it."""
+    if found.rules is None or found.on_main is None:
+        return found.remarks
+    if base in (found.rules.digest, found.on_main.digest):
+        return found.remarks
+    return (*found.remarks, Problem("", 0, messages.MAIN_DIFFERS))
+
+
+def _why_high(found: Inspection, impact: Impact | None) -> tuple[str, ...]:
+    if impact is not None and found.policy is not None:
+        return found.policy.why_high(impact)
+    return (POLICY_CHANGES,) if found.policy_changes else ()

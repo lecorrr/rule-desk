@@ -246,3 +246,21 @@ class Wiki(Protocol):
 
     def put_page(self, title: str, blocks: Blocks) -> str:
         """Creates the page or brings it up to date. Returns its id."""
+
+
+class Addresses(Protocol):
+    """Where people find things."""
+
+    def pull_request(self, number: int) -> str: ...
+
+    def issue(self, key: str) -> str: ...
+
+    def page(self, page: str) -> str: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Products:
+    code: CodeHost
+    tracker: Tracker
+    wiki: Wiki
+    addresses: Addresses
