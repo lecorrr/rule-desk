@@ -7,6 +7,21 @@ from ruledesk.adapters.oracle import Database
 _FLYWAY = "flyway_schema_history"
 
 
+def constraints(admin: Database, owner: str) -> set[str]:
+    """Every constraint with a name. NOT NULL has none."""
+    with admin.transaction() as cursor:
+        cursor.execute(
+            """
+            SELECT constraint_name
+            FROM all_constraints
+            WHERE owner = :owner AND table_name <> :flyway AND generated = 'USER NAME'
+            """,
+            owner=owner,
+            flyway=_FLYWAY,
+        )
+        return {name for (name,) in cursor}
+
+
 def departures(admin: Database, owner: str) -> list[tuple[str, str]]:
     """Where the schema leaves its own conventions."""
     with admin.transaction() as cursor:

@@ -8,7 +8,7 @@ from typing import Any
 import oracledb
 import pytest
 from bank import Bank, recent
-from catalog import departures
+from catalog import constraints, departures
 from samples import iban, rule, rule_set
 
 from ruledesk.adapters.oracle import Database, code_of
@@ -136,8 +136,99 @@ def decided(bank: Bank) -> Bank:
     return bank
 
 
+_COPY = """
+    INSERT INTO decisions
+        (document_id, client_code, client_no, kyiv_day, switch_no, action, rule_id)
+    SELECT {document_id}, client_code, {client_no}, kyiv_day, switch_no, action, rule_id
+    FROM decisions WHERE client_no = 1
+"""
+_AGAIN = """
+    INSERT INTO rule_switches (no, kind, digest, release_no, reason)
+    SELECT {no}, kind, digest, release_no, reason FROM rule_switches WHERE no = 2
+"""
+
+REFUSED = [
+    ("CLIENTS_PK", "INSERT INTO clients SELECT * FROM clients"),
+    ("CLIENTS_CODE_IS_A_CODE", "UPDATE clients SET code = '1234567'"),
+    ("CLIENTS_DECIDED_IS_A_COUNT", "UPDATE clients SET decided = -1"),
+    ("DOCUMENTS_CLIENT_FK", "UPDATE documents SET client_code = '99999999'"),
+    ("DOCUMENTS_PAYEE_IBAN_IS_UKRAINIAN", "UPDATE documents SET payee_iban = 'PL123'"),
+    ("DOCUMENTS_PAYEE_TAX_ID_IS_A_CODE", "UPDATE documents SET payee_tax_id = 'x'"),
+    ("DOCUMENTS_AMOUNT_IS_POSITIVE", "UPDATE documents SET amount = 0"),
+    ("DOCUMENTS_CHANNEL_IS_KNOWN", "UPDATE documents SET channel = 'fax'"),
+    ("DOCUMENTS_STATUS_IS_KNOWN", "UPDATE documents SET status = 'lost'"),
+    ("KNOWN_PAYEES_PK", "INSERT INTO known_payees SELECT * FROM known_payees"),
+    ("KNOWN_PAYEES_CLIENT_FK", "UPDATE known_payees SET client_code = '99999999'"),
+    ("RULE_SETS_PK", "INSERT INTO rule_sets SELECT * FROM rule_sets"),
+    ("RULE_SETS_DIGEST_IS_SHA256", "UPDATE rule_sets SET digest = 'x'"),
+    ("RULE_SETS_CONTENT_IS_JSON", "UPDATE rule_sets SET content = 'x'"),
+    ("RULE_SWITCHES_PK", _AGAIN.format(no=2)),
+    ("RULE_SWITCHES_ONCE_PER_RELEASE", _AGAIN.format(no=3)),
+    ("RULE_SWITCHES_RULE_SET_FK", f"UPDATE rule_switches SET digest = '{'0' * 64}'"),
+    ("RULE_SWITCHES_KIND_IS_KNOWN", "UPDATE rule_switches SET release_no = 1"),
+    ("RULE_SWITCHES_KIND_IS_KNOWN", "UPDATE rule_switches SET no = 9 WHERE no = 1"),
+    ("RULE_SWITCHES_KIND_IS_KNOWN", "UPDATE rule_switches SET kind = 'rollout'"),
+    ("DECISIONS_PK", _COPY.format(document_id="document_id", client_no=9)),
+    ("DECISIONS_DOCUMENT_FK", _COPY.format(document_id=-1, client_no=9)),
+    ("DECISIONS_ONE_AT_A_TIME", _COPY.format(document_id=-1, client_no=2)),
+    ("DECISIONS_CLIENT_NO_IS_A_COUNT", "UPDATE decisions SET client_no = -client_no"),
+    ("DECISIONS_KYIV_DAY_IS_A_DAY", "UPDATE decisions SET kyiv_day = kyiv_day + 0.5"),
+    ("DECISIONS_SWITCH_FK", "UPDATE decisions SET switch_no = 9"),
+    ("DECISIONS_ACTION_IS_KNOWN", "UPDATE decisions SET action = 'pay'"),
+    ("CLIENT_DAYS_PK", "INSERT INTO client_days SELECT * FROM client_days"),
+    ("CLIENT_DAYS_CLIENT_FK", "UPDATE client_days SET client_code = '99999999'"),
+    ("CLIENT_DAYS_KYIV_DAY_IS_A_DAY", "UPDATE client_days SET kyiv_day = kyiv_day + 0.5"),
+    ("CLIENT_DAYS_HOLD_SOMETHING", "UPDATE client_days SET posted_count = 0"),
+]
+
+
+@pytest.mark.parametrize(("constraint", "statement"), REFUSED)
+def test_the_database_refuses_what_makes_no_sense(
+    decided: Bank, constraint: str, statement: str
+) -> None:
+    assert f"BANK.{constraint})" in _refusal(decided.admin, statement)[1]
+
+
+def test_every_constraint_is_among_those_above(bank: Bank) -> None:
+    given_out_by_oracle = {"DOCUMENTS_PK"}
+    named = {constraint for constraint, _ in REFUSED}
+    assert constraints(bank.admin, "BANK") == named | given_out_by_oracle
+
+
 def test_the_tables_keep_to_the_conventions(bank: Bank) -> None:
     assert departures(bank.admin, "BANK") == []
+
+
+NO_SUCH_THING, NO_RIGHT, NOT_DECLARED = 942, 41900, 6550
+
+
+@pytest.mark.parametrize(
+    ("user", "statement"),
+    [
+        ("engine", "INSERT INTO rule_sets (digest, content) VALUES ('x', '{}')"),
+        ("engine", "DELETE FROM rule_switches"),
+        ("engine", "BEGIN rule_switching.store('x', '{}'); END;"),
+        ("engine", "UPDATE decisions SET rule_id = 'other'"),
+        ("engine", "DELETE FROM decisions"),
+        ("engine", "UPDATE documents SET amount = 1"),
+        ("engine", "INSERT INTO clients (code, name) VALUES ('12345678', 'x')"),
+        ("desk", "UPDATE documents SET status = 'posted'"),
+        ("desk", "UPDATE decisions SET rule_id = 'other'"),
+        ("desk", "INSERT INTO rule_sets (digest, content) VALUES ('x', '{}')"),
+        ("desk", "DELETE FROM rule_switches"),
+        ("desk", "LOCK TABLE documents IN EXCLUSIVE MODE"),
+        ("desk", "LOCK TABLE rule_switches IN SHARE MODE"),
+        ("desk", "SELECT * FROM known_payees"),
+        ("desk", "BEGIN back_office.finish(1, 'posted'); END;"),
+        ("bank_app", "BEGIN rule_switching.store('x', '{}'); END;"),
+        ("bank_app", "UPDATE documents SET status = 'posted'"),
+        ("bank_app", "SELECT * FROM decisions"),
+    ],
+)
+def test_each_user_can_do_its_own_work_and_no_other(bank: Bank, user: str, statement: str) -> None:
+    logins = {"engine": bank.engine_login, "desk": bank.desk_login, "bank_app": bank.app_login}
+    code, message = _refusal(logins[user], statement)
+    assert code in (NO_SUCH_THING, NO_RIGHT, NOT_DECLARED, 1031), message
 
 
 @pytest.mark.parametrize("user", ["ENGINE", "DESK"])
