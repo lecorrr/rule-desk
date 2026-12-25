@@ -123,6 +123,24 @@ def ahead_of(change: Change, changes: Iterable[Change]) -> list[Change]:
     return [other for number, other in sorted(earlier, key=lambda pair: pair[0]) if number < own]
 
 
+def first_to_production(change: Change, changes: Iterable[Change]) -> Change | None:
+    """The release that this one waits for in production, if there is one."""
+    first = [
+        other for other in changes if other.stage in UNDER_WAY and _goes_first(other, before=change)
+    ]
+    return min(
+        first, key=lambda other: (not other.is_emergency, _release(other).number), default=None
+    )
+
+
+def _goes_first(other: Change, *, before: Change) -> bool:
+    """In their order. But an emergency overtakes those that have not gone out yet: whatever holds
+    them, a freeze or a window, must not hold an emergency."""
+    if other.is_emergency is not before.is_emergency:
+        return other.is_emergency or other.stage is Stage.WATCH
+    return _release(other).number < _release(before).number
+
+
 def on_test(change: Change, ahead: Iterable[Change], trial: Trial | None) -> Step:
     """`trial` is None until the release is in force on test."""
     before = next((other for other in ahead if other.stage is Stage.TEST), None)
@@ -144,24 +162,31 @@ def on_trial(change: Change) -> MoveTo:
 
 
 def to_production(
-    change: Change, ahead: list[Change], in_force: InForce, policy: Policy, now: datetime
+    change: Change, first: Change | None, in_force: InForce, policy: Policy, now: datetime
 ) -> Step:
     """`policy` is the one on the main branch now: a freeze can be announced after the merge."""
-    if ahead:
-        return MoveTo(Stage.SCHEDULED, (f"кінця попередньої зміни, {ahead[0].issue}",))
+    if first is not None:
+        return _behind(first, change)
     release = _release(change)
     if in_force.release == release.number:
         return RollOutToProduction()  # it was done, only not written down
     if in_force.digest == release.digest:
         return MoveTo(Stage.DONE, ("саме ці правила в проді вже діють",))
+    if in_force.release is not None and in_force.release > release.number:
+        why = f"її випередила термінова зміна: {in_force.reason}"
+        return MoveTo(Stage.ABORTED, (why, "потрібен новий пул-реквест"))
     if in_force.digest != release.base:
         why = "у проді діють не ті правила, з якими порівнювали, потрібен новий пул-реквест"
         return MoveTo(Stage.ABORTED, (why,))
     return _wait_for_window(change, policy, now)
 
 
-def is_emergency(change: Change) -> bool:
-    return change.check is not None and change.check.subject.is_emergency
+def _behind(first: Change, change: Change) -> MoveTo:
+    if first.is_emergency and not change.is_emergency:
+        why = f"кінця термінової зміни, {first.issue}, вона йде першою"
+    else:
+        why = f"кінця попередньої зміни, {first.issue}"
+    return MoveTo(Stage.SCHEDULED, (why,))
 
 
 def without_policy(change: Change) -> MoveTo:
@@ -170,7 +195,7 @@ def without_policy(change: Change) -> MoveTo:
 
 
 def _wait_for_window(change: Change, policy: Policy, now: datetime) -> Step:
-    if is_emergency(change):
+    if change.is_emergency:
         return RollOutToProduction()
     opening = policy.next_opening(now)
     if opening == now:

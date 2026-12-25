@@ -97,7 +97,7 @@ They share the core, and nothing else. The engine does not know that the desk ex
 | `approval` | A second engineer reviews. If the change has a high impact, a risk officer approves in Jira | everybody the policy asks for has approved exactly this content. After seven days the check is made again, and the officer is asked again |
 | `approved` | Bitbucket's required builds turn green | a person merges |
 | `test` | The release is in force on test | enough documents were decided there exactly as a replay decides them |
-| `scheduled` | It waits for a window, for the end of a freeze, or for the release before it | the window opens |
+| `scheduled` | It waits for a window, for the end of a freeze, or for the release before it. An emergency waits for none of them, only for a watch that is under way, and overtakes the others. What was overtaken is aborted when the emergency stays | the window opens |
 | `watch` | The release is in force in production, and is compared with the forecast | enough time and documents went by without a surprise |
 | `done`, `rolled_back`, `declined`, `aborted` | The end. `aborted` says what a person has to decide | |
 

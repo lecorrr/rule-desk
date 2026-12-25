@@ -10,6 +10,7 @@ from samples import NOON, POLICY
 
 from ruledesk.core.change import (
     Change,
+    Check,
     Release,
     Rollout,
     Stage,
@@ -31,9 +32,9 @@ from ruledesk.core.releasing import (
     aborted_too_late,
     ahead_of,
     displaced,
+    first_to_production,
     has_drifted,
     in_production,
-    is_emergency,
     on_test,
     rolled_back,
     to_production,
@@ -41,17 +42,52 @@ from ruledesk.core.releasing import (
 )
 from ruledesk.core.watching import Judgement, Verdict
 
+URGENT = CHECK.updated(subject=SUBJECT.updated(is_emergency=True))
 
-def test_the_base_of_a_check_is_what_will_be_in_force() -> None:
-    def coming(stage: Stage, number: int) -> Change:
-        release = Release(number=number, commit="c", digest=f"rules {number}", base="old")
-        return change(stage, number, release=release)
 
-    assert expected_base([], "now") == "now"
-    waiting = [coming(Stage.SCHEDULED, 9), coming(Stage.WATCH, 8)]
-    assert expected_base(waiting, "now") == "rules 9"
-    ended = [coming(Stage.ROLLED_BACK, 9), coming(Stage.DONE, 8), coming(Stage.ABORTED, 7)]
-    assert expected_base(ended, "now") == "now"
+def coming(stage: Stage, number: int, check: Check = CHECK) -> Change:
+    release = Release(number=number, commit="c", digest=f"rules {number}", base="old")
+    return change(stage, number, release=release, check=check)
+
+
+@pytest.mark.parametrize(
+    ("changes", "base", "base_of_an_emergency"),
+    [
+        ([], "now", "now"),
+        ([coming(Stage.SCHEDULED, 9), coming(Stage.WATCH, 8)], "rules 9", "rules 8"),
+        ([coming(Stage.SCHEDULED, 9), coming(Stage.TEST, 8)], "rules 9", "now"),
+        ([coming(Stage.SCHEDULED, 7), coming(Stage.TEST, 8, URGENT)], "rules 8", "rules 8"),
+        ([coming(Stage.ROLLED_BACK, 9), coming(Stage.DONE, 8, URGENT)], "now", "now"),
+        ([coming(Stage.ABORTED, 7), change(Stage.APPROVED, 6)], "now", "now"),
+    ],
+)
+def test_the_base_of_a_check_is_what_will_be_in_force(
+    changes: list[Change], base: str, base_of_an_emergency: str
+) -> None:
+    assert expected_base(changes, "now", for_emergency=False) == base
+    assert expected_base(changes, "now", for_emergency=True) == base_of_an_emergency
+
+
+HERE = change(Stage.SCHEDULED, 7)
+URGENT_HERE = change(Stage.SCHEDULED, 7, check=URGENT)
+
+
+@pytest.mark.parametrize(
+    ("here", "others", "first"),
+    [
+        (HERE, [], None),
+        (HERE, [change(Stage.TEST, 8), change(Stage.CHECKING, 1)], None),
+        (HERE, [change(Stage.SCHEDULED, 6), change(Stage.WATCH, 5)], 5),
+        (HERE, [change(Stage.TEST, 9, check=URGENT), change(Stage.WATCH, 6)], 9),
+        (URGENT_HERE, [change(Stage.SCHEDULED, 6), change(Stage.TEST, 5)], None),
+        (URGENT_HERE, [change(Stage.SCHEDULED, 5), change(Stage.WATCH, 6)], 6),
+        (URGENT_HERE, [change(Stage.TEST, 6, check=URGENT)], 6),
+        (URGENT_HERE, [change(Stage.TEST, 8, check=URGENT)], None),
+    ],
+)
+def test_an_emergency_goes_first(here: Change, others: list[Change], first: int | None) -> None:
+    found = first_to_production(here, [*others, here])
+    assert (found.pull_request if found else None) == first
 
 
 def test_only_earlier_releases_are_ahead() -> None:
@@ -91,12 +127,12 @@ IN_FORCE = InForce(3, "old", "older", release=6, rolled_back=None, reason="RULE-
 
 
 def produce(
-    ahead: list[Change] | None = None,
+    first: Change | None = None,
     in_force: InForce = IN_FORCE,
     now: datetime = THURSDAY,
     **fields: Any,
 ) -> Step:
-    return to_production(change(Stage.SCHEDULED, **fields), ahead or [], in_force, POLICY, now)
+    return to_production(change(Stage.SCHEDULED, **fields), first, in_force, POLICY, now)
 
 
 def test_production_changes_inside_a_window() -> None:
@@ -109,29 +145,35 @@ def test_production_changes_inside_a_window() -> None:
 def test_a_window_that_never_comes_is_reported() -> None:
     pause = Freeze(first=date(2026, 1, 1), last=date(2028, 12, 31), title="Пауза")
     policy = POLICY.model_copy(update={"freezes": (pause,)})
-    found = to_production(change(Stage.SCHEDULED), [], IN_FORCE, policy, THURSDAY)
+    found = to_production(change(Stage.SCHEDULED), None, IN_FORCE, policy, THURSDAY)
     assert found == MoveTo(
         Stage.SCHEDULED, ("вікна для змін, якого немає в політиці на рік уперед",)
     )
 
 
 def test_one_release_at_a_time() -> None:
-    assert produce([change(Stage.WATCH, 6)]) == MoveTo(
+    assert produce(change(Stage.WATCH, 6)) == MoveTo(
         Stage.SCHEDULED, ("кінця попередньої зміни, RULE-6",)
+    )
+    urgent = change(Stage.TEST, 8, check=URGENT)
+    assert produce(urgent) == MoveTo(
+        Stage.SCHEDULED, ("кінця термінової зміни, RULE-8, вона йде першою",)
+    )
+    assert produce(urgent, check=URGENT) == MoveTo(
+        Stage.SCHEDULED, ("кінця попередньої зміни, RULE-8",)
     )
 
 
 def test_an_emergency_does_not_wait_for_a_window() -> None:
-    urgent = CHECK.model_copy(update={"subject": SUBJECT.model_copy(update={"is_emergency": True})})
     night = THURSDAY + timedelta(hours=12)
-    assert produce(now=night, check=urgent) == RollOutToProduction()
-    waits = produce([change(Stage.WATCH, 6)], now=night, check=urgent)
+    assert produce(now=night, check=URGENT) == RollOutToProduction()
+    waits = produce(change(Stage.WATCH, 6), now=night, check=URGENT)
     assert isinstance(waits, MoveTo)
 
 
 def test_production_waits_for_a_policy_that_can_be_read() -> None:
     here = change(Stage.SCHEDULED)
-    assert not is_emergency(here)
+    assert not here.is_emergency
     assert without_policy(here) == MoveTo(
         Stage.SCHEDULED, ("policy.yaml без помилок в основній гілці",)
     )
@@ -142,6 +184,13 @@ def test_production_that_moved_meanwhile() -> None:
     assert produce(in_force=same) == MoveTo(Stage.DONE, ("саме ці правила в проді вже діють",))
     others = "у проді діють не ті правила, з якими порівнювали, потрібен новий пул-реквест"
     assert produce(in_force=replace(IN_FORCE, digest="another")) == MoveTo(Stage.ABORTED, (others,))
+
+
+def test_a_release_that_was_overtaken_is_the_end() -> None:
+    urgent = replace(IN_FORCE, digest="urgent", release=8, reason="RULE-8 Стоп")
+    assert produce(in_force=urgent) == MoveTo(
+        Stage.ABORTED, ("її випередила термінова зміна: RULE-8 Стоп", "потрібен новий пул-реквест")
+    )
 
 
 def test_a_switch_that_was_not_written_down_is_found_again() -> None:

@@ -132,6 +132,10 @@ class Change(_Record):
     revision: int = 0
     """Counts the times this record was saved."""
 
+    @property
+    def is_emergency(self) -> bool:
+        return self.check is not None and self.check.subject.is_emergency
+
 
 class Target(StrEnum):
     """The products that show a change, in this order: the others link to the page in Confluence."""

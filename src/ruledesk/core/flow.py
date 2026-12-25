@@ -144,13 +144,20 @@ def holder_of(key: str, changes: Iterable[Change], own: Change) -> int | None:
     return min((c.pull_request for c in others), default=None)
 
 
-def expected_base(changes: Iterable[Change], in_force: str) -> str:
+def expected_base(changes: Iterable[Change], in_force: str, *, for_emergency: bool) -> str:
     """The rules that will be in force in production right before the next release.
 
     A change that was rolled back does not count, although its rules are still on the main branch.
-    The next change brings them along, and its check has to show that.
+    The next change brings them along, and its check has to show that. Neither does a release count
+    that an emergency will overtake.
     """
-    coming = [c.release for c in changes if c.stage in UNDER_WAY and c.release is not None]
+    coming = [
+        change.release
+        for change in changes
+        if change.release is not None
+        and change.stage in UNDER_WAY
+        and (not for_emergency or change.is_emergency or change.stage is Stage.WATCH)
+    ]
     return max(coming, key=lambda release: release.number).digest if coming else in_force
 
 

@@ -19,9 +19,9 @@ from ruledesk.core.releasing import (
     aborted_too_late,
     ahead_of,
     displaced,
+    first_to_production,
     has_drifted,
     in_production,
-    is_emergency,
     on_test,
     on_trial,
     rolled_back,
@@ -83,15 +83,15 @@ class Deployer:
         change = next((change for change in under_way if change.pull_request == number), None)
         if change is None or change.release is None:
             return
-        ahead = ahead_of(change, under_way)
         try:
             match change.stage:
                 case Stage.WATCH:
                     self._watch(change, change.release)
                 case Stage.TEST:
-                    self._test_release(change, change.release, ahead)
+                    self._test_release(change, change.release, ahead_of(change, under_way))
                 case _:
-                    self._release_to_production(change, change.release, ahead)
+                    first = first_to_production(change, under_way)
+                    self._release_to_production(change, change.release, first)
         except SwitchRejectedError as error:
             log.warning("pull request %d: %s", number, error)  # the next run sees why
 
@@ -119,7 +119,9 @@ class Deployer:
 
     # --- production
 
-    def _release_to_production(self, change: Change, release: Release, ahead: list[Change]) -> None:
+    def _release_to_production(
+        self, change: Change, release: Release, first: Change | None
+    ) -> None:
         try:
             policy = self._policy_for(change)
         except UnavailableError as error:
@@ -130,7 +132,7 @@ class Deployer:
             self._records.move(change, without_policy(change))
             return
         production = self._production
-        step = to_production(change, ahead, _in_force(production), policy, production.now())
+        step = to_production(change, first, _in_force(production), policy, production.now())
         if isinstance(step, RollOutToProduction):
             rules = self._rules(release)
             rollout = production.roll_out(release.number, rules, release.base, change.title)
@@ -141,7 +143,7 @@ class Deployer:
 
     def _policy_for(self, change: Change) -> Policy:
         """Freezes and windows as they are on the main branch now. An emergency asks for neither."""
-        if is_emergency(change) and change.check is not None and change.check.policy is not None:
+        if change.is_emergency and change.check is not None and change.check.policy is not None:
             return change.check.policy
         return read_model(Policy, self._code.files(self._code.main()), POLICY_FILE)
 

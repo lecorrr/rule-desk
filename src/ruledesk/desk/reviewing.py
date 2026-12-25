@@ -65,7 +65,7 @@ class Reviewer:
 
     def _step(self, change: Change, pull_request: PullRequest | None) -> None:
         issue = self._issue(change, pull_request)
-        production = self._now_in_production()
+        production = self._now_in_production(for_emergency=issue is not None and issue.is_emergency)
         request = self._registry.delivery_state(change.pull_request, Target.JIRA).approval_request
         now = _now(pull_request, issue)
         step = review(change, pull_request, issue, production, request)
@@ -89,11 +89,12 @@ class Reviewer:
             return None
         return self._tracker.issue(key)
 
-    def _now_in_production(self) -> Production:
+    def _now_in_production(self, *, for_emergency: bool) -> Production:
         in_force = self._production.in_force()
         if in_force is None:
             raise LookupError("production has no rules in force")
-        base = expected_base(self._registry.changes(UNDER_WAY), in_force.digest)
+        under_way = self._registry.changes(UNDER_WAY)
+        base = expected_base(under_way, in_force.digest, for_emergency=for_emergency)
         return Production(base, self._production.now())
 
     def _release(self, change: Change, step: MakeRelease, now: dict[str, Any]) -> None:
