@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from contextlib import suppress
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any
@@ -26,7 +26,7 @@ from ruledesk.adapters.bitbucket import Bitbucket
 from ruledesk.adapters.confluence import Confluence
 from ruledesk.adapters.jira import Jira, Project
 from ruledesk.adapters.rest import Rest
-from ruledesk.core.change import Change, Stage
+from ruledesk.core.change import Change, Stage, Target
 from ruledesk.core.model import Action, Decision, Document, RuleSet
 from ruledesk.core.reading import read_rules
 from ruledesk.desk.notifying import APPROVAL_BUILD, CHECK_BUILD
@@ -53,7 +53,7 @@ ADDRESSES = WebAddresses(
     project="RULES",
     repository="posting",
 )
-LOOPS = ("reviewer", "notifier")
+LOOPS = ("reviewer", "deployer", "notifier")
 AMOUNTS = (50_000, 90_000, 150_000, 250_000, 900_000)
 """The documents of an ordinary day, in kopiykas. Every limit in the tests meets some of them."""
 
@@ -129,6 +129,17 @@ class Harness:
                 with suppress(UnavailableError):
                     getattr(self.desk, loop).run_once()
 
+    @contextmanager
+    def down(self, *products: str) -> Iterator[None]:
+        """These products do not answer the desk. People can still use them."""
+        for name in products:
+            self.connections[name].is_down = True
+        try:
+            yield
+        finally:
+            for name in products:
+                self.connections[name].is_down = False
+
     # --- where things stand
 
     def change(self, number: int) -> Change:
@@ -142,6 +153,11 @@ class Harness:
     def issue(self, number: int) -> FakeIssue:
         """The issue of a pull request."""
         key = self.change(number).issue
+        assert key is not None
+        return self.jira.issue(key)
+
+    def incident(self, number: int) -> FakeIssue:
+        key = self.registry.delivery_state(number, Target.JIRA).incident
         assert key is not None
         return self.jira.issue(key)
 
@@ -161,6 +177,13 @@ class Harness:
         author = self.person(AUTHOR)
         issue = author.open_issue(title, labels=labels)
         return author.propose(f"{issue} {title}", issue.casefold(), files)
+
+    def catch_up(self, number: int, files: Mapping[str, str]) -> None:
+        """The author merges the main branch into theirs, and leaves these files there."""
+        git, branch = self.bitbucket.git, self.bitbucket.pull_requests[number].branch
+        heads = [git.branches[name] for name in (branch, MAIN)]
+        merged = dict(git.commits[git.branches[MAIN]].files) | dict(files)
+        self.bitbucket.commit(branch, merged, "Разом з основною", AUTHOR, *heads)
 
     def approve(self, number: int) -> None:
         self.person(REVIEWER).approve(number)

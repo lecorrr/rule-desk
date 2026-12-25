@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ruledesk.desk.checking import Checker
+from ruledesk.desk.deploying import Deployer
 from ruledesk.desk.loops import Loop
 from ruledesk.desk.notifying import Notifier
 from ruledesk.desk.records import Records
@@ -40,10 +41,12 @@ class Desk:
         records = Records(registry, products.addresses, self.wake, now)
         checker = Checker(products.code, registry, bank.production_for_checks)
         self.reviewer = Reviewer(products, registry, bank.production, checker, records)
+        self.deployer = Deployer(products.code, registry, bank.test, bank.production, records)
         self.notifier = Notifier(products, registry, bank.production)
         self._registry = registry
         self._loops = [
             Loop("review", self.reviewer.run_once, poll_seconds),
+            Loop("deploy", self.deployer.run_once, poll_seconds),
             Loop("notify", self.notifier.run_once, min(poll_seconds, _NOTIFY_SECONDS)),
         ]
         self._patience_seconds = 5 * poll_seconds + _LONGEST_STEP_SECONDS

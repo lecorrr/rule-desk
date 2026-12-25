@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from harness import Harness, new_harness, rules
-from samples import repository, rules_file
+from samples import iban, repository, rules_file
 from world import AUTHOR, DESK, OFFICER, REVIEWER
 
 from lab.fakes.jira import APPROVED, NEW, STATUSES, WAITING
@@ -316,6 +316,15 @@ def test_one_that_was_deleted_before_the_desk_saw_it_leaves_no_trace(harness: Ha
     assert harness.faults.calls[1].endswith("/pull-requests")
 
 
+def test_a_change_that_has_ended_does_not_begin_again(harness: Harness) -> None:
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.DONE)
+    before = harness.change(number)
+    harness.bitbucket.pull_requests[number].state = "OPEN"  # whatever Bitbucket says
+    harness.run()
+    assert harness.change(number) == before
+
+
 # --- the forecast
 
 
@@ -330,3 +339,13 @@ def test_no_forecast_when_the_past_cannot_be_explained(harness: Harness) -> None
     assert change.check is not None
     (problem,) = change.check.problems
     assert "повтор розійшовся з рішеннями рушія: 1 документ" in problem.text
+
+
+def test_texts_from_people_do_not_carry_account_numbers(harness: Harness) -> None:
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.DONE)
+    texts = [page.body for page in harness.confluence.pages.values()]
+    texts += harness.person(AUTHOR).comments_in(number)
+    texts += harness.person(AUTHOR).comments_on("RULE-1")
+    assert "UA…" in str(texts)
+    assert iban(1) not in str(texts)

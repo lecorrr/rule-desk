@@ -93,6 +93,10 @@ class InMemoryBank:
             raise SwitchRejectedError("this release was already switched to other rules")
         return Rollout(switch=done.switch, previous=done.previous or done.digest, since=done.since)
 
+    def lose_rules(self) -> None:
+        """What a new database looks like to the desk."""
+        self._switches.clear()
+
     def _replaced_by(self, release: int) -> str | None:
         return next((s.previous for s in self._switches if s.release == release), None)
 
