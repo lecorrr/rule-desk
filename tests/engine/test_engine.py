@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 
@@ -10,12 +14,13 @@ from bank import Bank, recent
 from samples import iban, rule, rule_set
 
 from ruledesk.core.deciding import Decider
-from ruledesk.core.model import KYIV, Action
+from ruledesk.core.model import KYIV, Action, RuleSet
 from ruledesk.core.replay import Comparison, compare
 from ruledesk.engine.batch import decide
 from ruledesk.engine.store import EngineStore, NoRulesError
 
 DAILY = rule_set(rule("daily", today={"total_at_most": "1 000.00"}))
+CAREFUL = rule_set(rule("small", amount={"at_most": "100.00"}))
 
 
 def replayed(bank: Bank) -> Comparison:
@@ -149,6 +154,109 @@ def test_a_client_belongs_to_one_engine(bank: Bank) -> None:
         assert theirs is None
 
 
+@contextmanager
+def running(bank: Bank, engines: int, batch: int) -> Iterator[None]:
+    stop = threading.Event()
+    threads = [
+        threading.Thread(target=bank.engine(batch).run, args=(stop,)) for _ in range(engines)
+    ]
+    for thread in threads:
+        thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(timeout=30)
+            assert not thread.is_alive()
+
+
+def wait_until(done: Callable[[], bool], seconds: float = 30) -> None:
+    deadline = time.monotonic() + seconds
+    while not done():
+        assert time.monotonic() < deadline, "the engines did not get through"
+        time.sleep(0.01)
+
+
+def wait_until_decided(bank: Bank) -> None:
+    waiting = "SELECT COUNT(*) FROM documents WHERE status = 'waiting'"
+    wait_until(lambda: bank.query(waiting) == [(0,)])
+
+
+def test_many_engines_never_pass_a_limit(bank: Bank) -> None:
+    """The limit has room for ten documents of a client. Four engines take them in small bites."""
+    bank.start(DAILY)
+    now = bank.environment
+    bank.send(
+        [
+            recent(now, amount=10_000, client_code=f"{20_000_000 + number % 12}")
+            for number in range(12 * 40)
+        ]
+    )
+    with running(bank, engines=4, batch=3):
+        wait_until_decided(bank)
+    assert bank.query("SELECT DISTINCT posted_total, posted_count FROM client_days") == [
+        (100_000, 10)
+    ]
+    assert bank.query("SELECT COUNT(*), MIN(decided), MAX(decided) FROM clients") == [(12, 40, 40)]
+    result = replayed(bank)
+    assert (result.documents.count, result.unproven) == (480, 0)
+
+
+def test_after_a_switch_nobody_uses_the_old_rules(bank: Bank) -> None:
+    bank.start(DAILY)
+    now = bank.environment
+    codes = [f"{20_000_000 + number}" for number in range(40)]
+    bank.send([recent(now, amount=20_000, client_code=code) for code in codes for _ in range(20)])
+    with running(bank, engines=4, batch=2):
+        wait_until(lambda: bank.query("SELECT COUNT(*) FROM decisions") >= [(150,)])
+        rollout = now.roll_out(1, CAREFUL, DAILY.digest, "for a test")
+        by_old_rules = bank.query("SELECT COUNT(*) FROM decisions WHERE switch_no = 1")
+        wait_until_decided(bank)
+    assert rollout.switch == 2
+    assert bank.query("SELECT COUNT(*) FROM decisions WHERE switch_no = 1") == by_old_rules
+    assert by_old_rules < [(800,)], "the switch came too late to show anything"
+    assert replayed(bank).unproven == 0
+
+
+@pytest.mark.parametrize(
+    ("index", "statement"),
+    [
+        (
+            "DOCUMENTS_WAITING",
+            """
+            SELECT id FROM documents d
+            WHERE CASE d.status WHEN 'waiting' THEN d.client_code END = '11111111'
+            ORDER BY CASE d.status WHEN 'waiting' THEN d.id END
+            FETCH FIRST 200 ROWS ONLY
+            """,
+        ),
+        (
+            "DOCUMENTS_SAME_PAYMENT",
+            """
+            SELECT SYS_EXTRACT_UTC(p.submitted_at) FROM documents p
+            WHERE p.client_code = '11111111' AND p.payee_iban = 'x' AND p.amount = 1 AND p.id < 5
+            ORDER BY p.id DESC FETCH FIRST 1 ROW ONLY
+            """,
+        ),
+        (
+            "DECISIONS_BY_DAY",
+            """
+            SELECT * FROM decisions WHERE kyiv_day BETWEEN DATE '2026-12-01' AND DATE '2026-12-01'
+            ORDER BY client_code, client_no
+            """,
+        ),
+    ],
+)
+def test_the_indexes_serve_their_queries(bank: Bank, index: str, statement: str) -> None:
+    with bank.admin.transaction() as cursor:
+        cursor.execute(f"EXPLAIN PLAN FOR {statement}")
+        cursor.execute("SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY(format => 'BASIC'))")
+        plan = "\n".join(line for (line,) in cursor)
+    assert index in plan, plan
+    assert "TABLE ACCESS FULL" not in plan, plan
+
+
 def test_the_log_names_the_rules_at_every_switch(
     bank: Bank, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -168,3 +276,23 @@ def test_the_log_names_the_rules_at_every_switch(
     assert caplog.messages == [
         f"rules {rules.digest[:12]} are in force" for rules in (old, new, old)
     ]
+
+
+def test_an_engine_survives_what_it_did_not_expect(
+    bank: Bank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whatever it is, the documents wait and the engine tries again."""
+    bank.start(DAILY)
+    bank.send([recent(bank.environment, amount=100)])
+    failures = iter([AttributeError("a bug"), MemoryError()])
+    healthy = EngineStore.rules
+
+    def failing_twice(store: EngineStore, digest: str) -> RuleSet:
+        for failure in failures:
+            raise failure
+        return healthy(store, digest)
+
+    monkeypatch.setattr(EngineStore, "rules", failing_twice)
+    with running(bank, engines=1, batch=10):
+        wait_until_decided(bank)
+    assert replayed(bank).documents.count == 1
