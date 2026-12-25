@@ -15,6 +15,7 @@ from ruledesk.core.change import (
     Stage,
 )
 from ruledesk.core.flow import (
+    CannotAbortError,
     InForce,
     MoveTo,
     RollBack,
@@ -22,12 +23,16 @@ from ruledesk.core.flow import (
     RollOutToTest,
     Step,
     Trial,
+    aborted_by_hand,
+    aborted_too_late,
     ahead_of,
     displaced,
     expected_base,
+    has_drifted,
     in_production,
     is_emergency,
     on_test,
+    rolled_back,
     to_production,
     without_policy,
 )
@@ -160,3 +165,124 @@ def test_rules_that_somebody_switched_past_the_desk_end_the_change() -> None:
     assert displaced(ours, IN_FORCE, "у проді") is None
     found = displaced(ours, replace(IN_FORCE, switch=4, reason="вручну"), "у проді")
     assert found == MoveTo(Stage.ABORTED, ("у проді діють уже інші правила: вручну",))
+
+
+@pytest.mark.parametrize("stage", [Stage.SCHEDULED, Stage.WATCH, Stage.DONE])
+def test_the_record_follows_a_release_that_was_rolled_back(stage: Stage) -> None:
+    """A person may have done it without the desk, or the desk was killed right after it."""
+    release = Release(number=7, commit="merge", digest="new", base="old")
+    here, other = change(stage, release=release), change(Stage.DONE, 6)
+    back = replace(IN_FORCE, switch=4, release=None, rolled_back=7, reason="клієнти скаржаться")
+    assert rolled_back([other, here], back) == (
+        here,
+        MoveTo(Stage.ROLLED_BACK, ("клієнти скаржаться",)),
+    )
+    assert rolled_back([other, change(Stage.ROLLED_BACK, release=release)], back) is None
+    assert rolled_back([other, here], IN_FORCE) is None
+
+
+# --- past the desk
+
+
+def out(number: int) -> tuple[str, int, int]:
+    """A rollout of rules that have the number of their release in their name."""
+    return f"rules {number}", number, 0
+
+
+def back(number: int, digest: str) -> tuple[str, int, int]:
+    return digest, 0, number
+
+
+FIRST = "rules 0", 0, 0
+
+
+def history(*switches: tuple[str, int, int]) -> list[InForce]:
+    return [
+        replace(
+            IN_FORCE, switch=i, digest=digest, release=release or None, rolled_back=back or None
+        )
+        for i, (digest, release, back) in enumerate(switches, start=1)
+    ]
+
+
+OURS = [
+    change(number=n, release=Release(number=n, commit="", digest=f"rules {n}", base=""))
+    for n in (8, 7, 6)
+]
+
+
+@pytest.mark.parametrize(
+    "switches",
+    [
+        [FIRST],
+        [FIRST, out(6)],
+        [FIRST, out(6), out(8)],  # release 7 was aborted before it got there
+        [FIRST, out(6), back(6, "rules 0")],
+        [FIRST, out(6), out(7), back(7, "rules 6")],
+        [FIRST, out(6), back(6, "rules 0"), out(7), back(7, "rules 0")],
+        # somebody else's rules were there and are gone again
+        [FIRST, ("others", 99, 0), back(99, "rules 0")],
+        [FIRST, out(6), ("others", 99, 0), back(99, "rules 6")],
+        [FIRST, out(6), ("others", 99, 0), ("rules 6", 98, 0)],
+        # and a release has replaced them
+        [FIRST, ("others", 99, 0), out(6)],
+    ],
+)
+def test_rules_that_the_releases_account_for_are_no_surprise(
+    switches: list[tuple[str, int, int]],
+) -> None:
+    assert not has_drifted(history(*switches), OURS)
+
+
+@pytest.mark.parametrize(
+    "switches",
+    [
+        [FIRST, ("others", 99, 0)],
+        [FIRST, out(6), ("others", 99, 0)],
+        [FIRST, ("others", 6, 0)],  # under the number of a release of ours
+        [FIRST, out(6), back(6, "others")],
+        [FIRST, out(6), out(7), back(7, "rules 6"), ("rules 7", 99, 0)],  # was rolled back
+        [FIRST, ("others", 99, 0), ("more", 98, 0), back(98, "others")],
+        [FIRST, ("others", 99, 0), out(6), back(6, "others")],
+        [FIRST, ("rules 9", 9, 0)],  # a release that is not ours
+    ],
+)
+def test_rules_that_somebody_else_has_put_there_are_noticed(
+    switches: list[tuple[str, int, int]],
+) -> None:
+    assert has_drifted(history(*switches), OURS)
+
+
+# --- aborted by a person
+
+
+def test_a_change_between_the_merge_and_production_can_be_aborted() -> None:
+    for stage in (Stage.TEST, Stage.SCHEDULED):
+        assert aborted_by_hand(change(stage), "передумали") == MoveTo(
+            Stage.ABORTED, ("зупинено вручну: передумали",)
+        )
+
+
+@pytest.mark.parametrize(
+    ("stage", "instead"),
+    [
+        (Stage.CHECKING, "ще не злито: відхиліть пул-реквест у Bitbucket"),
+        (Stage.APPROVED, "ще не злито: відхиліть пул-реквест у Bitbucket"),
+        (Stage.WATCH, "правила вже у проді: їх повертає `rule-desk rollback`"),
+        (Stage.DONE, "уже закінчилося"),
+        (Stage.ABORTED, "уже закінчилося"),
+    ],
+)
+def test_a_refusal_to_abort_says_what_to_do_instead(stage: Stage, instead: str) -> None:
+    with pytest.raises(CannotAbortError) as caught:
+        aborted_by_hand(change(stage), "передумали")
+    assert str(caught.value) == instead
+
+
+def test_rules_that_went_out_during_an_abort_are_found() -> None:
+    release = Release(number=7, commit="merge", digest="new", base="old")
+    out = replace(IN_FORCE, digest="new", release=7)
+    aborted, other = change(Stage.ABORTED, release=release), change(Stage.ABORTED, 6)
+    assert aborted_too_late([other, aborted], out) == aborted
+    assert aborted_too_late([other, aborted], IN_FORCE) is None
+    assert aborted_too_late([change(Stage.WATCH)], out) is None

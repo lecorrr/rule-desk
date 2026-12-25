@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ruledesk.core.change import (
+    BEFORE_MERGE,
+    FINISHED,
     UNDER_WAY,
     Approval,
     ApprovalRequest,
@@ -28,6 +30,7 @@ from ruledesk.core.policy import POLICY_FILE, Policy
 from ruledesk.core.reading import Files, UnreadableError, read_rules
 from ruledesk.core.text import documents, of_documents
 from ruledesk.core.watching import Judgement, Verdict
+from ruledesk.errors import RuleDeskError
 
 # --- what the products say
 
@@ -118,6 +121,9 @@ class RollBack:
 
 
 type Step = RunCheck | MoveTo | MakeRelease | RollOutToTest | RollOutToProduction | RollBack
+
+BEING_CHECKED = MoveTo(Stage.CHECKING, ("результату перевірки",))
+RELEASED = MoveTo(Stage.TEST, ("тестового середовища",))
 
 
 # --- before the merge
@@ -280,6 +286,53 @@ def rolled_back(changes: Iterable[Change], in_force: InForce) -> tuple[Change, M
         if change.stage is not Stage.ROLLED_BACK:
             return change, MoveTo(Stage.ROLLED_BACK, (in_force.reason,))
     return None
+
+
+class CannotAbortError(RuleDeskError):
+    """Says to the person who tried what they can do instead."""
+
+
+def aborted_by_hand(change: Change, why: str) -> MoveTo:
+    """The end that a person gives to a change that is merged and not yet in production."""
+    if change.stage in BEFORE_MERGE:
+        raise CannotAbortError("ще не злито: відхиліть пул-реквест у Bitbucket")
+    if change.stage is Stage.WATCH:
+        raise CannotAbortError("правила вже у проді: їх повертає `rule-desk rollback`")
+    if change.stage in FINISHED:
+        raise CannotAbortError("уже закінчилося")
+    return MoveTo(Stage.ABORTED, (f"зупинено вручну: {why}",))
+
+
+def aborted_too_late(changes: Iterable[Change], in_force: InForce) -> Change | None:
+    """The change that a person aborted in the very moment in which its rules went out. Nobody would
+    watch them any more, and nobody wants them there."""
+    for change in changes:
+        release = change.release
+        if release is not None and release.number == in_force.release:
+            return change if change.stage is Stage.ABORTED else None
+    return None
+
+
+def has_drifted(switches: Iterable[InForce], changes: Iterable[Change]) -> bool:
+    """Whether production has other rules now than the first ones and the releases account for.
+    Whoever has the password of the desk can put some there, without a check and an approval.
+
+    `switches` are all there were, the first one first.
+    """
+    ours = {change.release.number: change.release.digest for change in changes if change.release}
+    in_force = expected = None
+    replaced: dict[int, str | None] = {}
+    for switch in switches:
+        in_force = switch.digest
+        if switch.release is not None:
+            if ours.get(switch.release) == in_force:
+                replaced[switch.release] = expected
+                expected = in_force
+        elif switch.rolled_back is None:
+            expected = in_force  # the first rules
+        else:
+            expected = replaced.get(switch.rolled_back, expected)
+    return in_force != expected
 
 
 def ahead_of(change: Change, changes: Iterable[Change]) -> list[Change]:
