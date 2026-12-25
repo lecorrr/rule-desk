@@ -4,16 +4,36 @@ there, and what the engine decided. The desk can read documents and decisions, a
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import date, datetime
+
 import oracledb
 
 from ruledesk.adapters.oracle import Database, code_of
 from ruledesk.core.change import Rollout
+from ruledesk.core.deciding import Case, Posted
 from ruledesk.core.flow import InForce
-from ruledesk.core.model import RuleSet, read_content
+from ruledesk.core.model import Action, Decision, Document, Facts, RuleSet, read_content
+from ruledesk.core.replay import PastDecision
 from ruledesk.ports import SwitchRejectedError
 
+_ROWS_AT_ONCE = 5_000
 _REFUSALS = (20101, 20102, 20103)
 """See the package `rule_switching`."""
+
+
+@dataclass(frozen=True, slots=True)
+class Decided:
+    """One document with everything that explains its decision."""
+
+    past: PastDecision
+    posted: Posted
+    """The client's day right before it."""
+    status: str
+    decided_at: datetime
+    digest: str
+    release: int | None
 
 
 class OracleEnvironment:
@@ -87,6 +107,64 @@ class OracleEnvironment:
             since, previous = cursor.fetchone()
         return Rollout(switch=switch, previous=previous or rules.digest, since=since)
 
+    # --- documents
+
+    def history(
+        self, first: date, last: date, part: int = 0, parts: int = 1
+    ) -> Iterator[PastDecision]:
+        """Decisions about the documents of whole days, client by client, each client's in their
+        order. With `parts`, only the clients of one part, so that several processes can share."""
+        with self._database.transaction() as cursor:
+            cursor.arraysize = cursor.prefetchrows = _ROWS_AT_ONCE
+            cursor.execute(
+                f"""
+                SELECT {_PAST}
+                FROM decisions c
+                JOIN documents d ON d.id = c.document_id
+                WHERE c.kyiv_day BETWEEN :first AND :last
+                  AND ORA_HASH(c.client_code, :highest) = :part
+                ORDER BY c.client_code, c.client_no
+                """,  # noqa: S608 - a constant list of columns
+                first=first,
+                last=last,
+                highest=parts - 1,
+                part=part,
+            )
+            for row in cursor:
+                yield _past(row)
+
+    def now(self) -> datetime:
+        """The clock by which decisions and switches are dated."""
+        with self._database.transaction() as cursor:
+            cursor.execute("SELECT SYS_EXTRACT_UTC(SYSTIMESTAMP) FROM dual")
+            (now,) = cursor.fetchone()
+            return now  # type: ignore[no-any-return]  # the driver has no types for rows
+
+    def decided(self, document_id: int) -> Decided | None:
+        with self._database.transaction() as cursor:
+            cursor.execute(
+                f"""
+                SELECT {_PAST}, day.total, day.count, d.status, SYS_EXTRACT_UTC(c.decided_at),
+                       s.digest, CASE s.kind WHEN 'rollout' THEN s.release_no END
+                FROM decisions c
+                JOIN documents d ON d.id = c.document_id
+                JOIN rule_switches s ON s.no = c.switch_no
+                CROSS APPLY (
+                    SELECT COALESCE(SUM(p.amount), 0) AS total, COUNT(*) AS count
+                    FROM decisions e
+                    JOIN documents p ON p.id = e.document_id
+                    WHERE e.kyiv_day = c.kyiv_day
+                      AND e.client_code = c.client_code
+                      AND e.client_no < c.client_no
+                      AND e.action = 'post'
+                ) day
+                WHERE c.document_id = :id
+                """,  # noqa: S608 - a constant list of columns
+                id=document_id,
+            )
+            row = cursor.fetchone()
+            return None if row is None else Decided(_past(row[:-6]), Posted(*row[-6:-4]), *row[-4:])
+
 
 _SWITCHES = """
     SELECT s.no, s.digest, b.digest,
@@ -96,3 +174,19 @@ _SWITCHES = """
     FROM rule_switches s
     LEFT JOIN rule_switches b ON b.no = s.no - 1
 """
+
+_PAST = """
+    d.id, d.client_code, d.payee_iban, d.payee_tax_id, d.amount, d.purpose, d.channel,
+    SYS_EXTRACT_UTC(d.submitted_at), SYS_EXTRACT_UTC(c.payee_paid_since),
+    SYS_EXTRACT_UTC(c.same_payment_at), c.action, c.rule_id, c.switch_no
+"""
+
+
+def _past(row: tuple[object, ...]) -> PastDecision:
+    *document, paid_since, same_payment_at, action, rule_id, switch = row
+    facts = Facts(paid_since, same_payment_at)  # type: ignore[arg-type]  # rows have no types
+    return PastDecision(
+        Case(Document(*document), facts),  # type: ignore[arg-type]
+        Decision(Action(action), rule_id),  # type: ignore[arg-type]
+        switch,  # type: ignore[arg-type]
+    )
