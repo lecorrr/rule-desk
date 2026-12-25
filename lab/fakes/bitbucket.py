@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from lab.fakes.repository import MAIN, Commit, Files, Repository, now_ms
-from lab.fakes.web import ApiError, Endpoint, Product, Request, Values
-from lab.fakes.webhooks import Sender, discard
+from lab.fakes.repository import MAIN, Commit, ConflictError, Files, Repository, now_ms
+from lab.fakes.web import ApiError, Endpoint, Product, Request, Response, Values
+from lab.fakes.webhooks import Sender, Webhook, discard
 
 VERIFY_COMMITTER = "com.atlassian.bitbucket.server.bitbucket-bundled-hooks:verify-committer-hook"
+_VETO = "com.atlassian.bitbucket.pull.PullRequestMergeVetoedException"
+_OUT_OF_DATE = "com.atlassian.bitbucket.pull.PullRequestOutOfDateException"
 
 
 @dataclass(slots=True)
@@ -71,12 +73,32 @@ class Bitbucket(Product):
 
     def _add_routes(self) -> None:
         api = f"/rest/api/latest/{self.where}"
-        for_everybody: tuple[tuple[str, str, Endpoint], ...] = ()
+        pr = rf"{api}/pull-requests/(?P<number>\d+)"
+        for_everybody: tuple[tuple[str, str, Endpoint], ...] = (
+            ("GET", f"{api}/commits", self._list_commits),
+            ("GET", f"{api}/files", self._list_files),
+            ("GET", rf"{api}/raw/(?P<path>.+)", self._get_file),
+            ("PUT", rf"{api}/browse/(?P<path>.+)", self._put_file),
+            ("GET", f"{api}/pull-requests", self._list_pull_requests),
+            ("POST", f"{api}/pull-requests", self._open),
+            ("GET", pr, lambda _, number: self._pr_json(self.pull_request(number))),
+            ("PUT", pr, self._rename),
+            ("DELETE", pr, self._delete),
+            ("GET", f"{pr}/commits", self._list_commits_of),
+            ("GET", f"{pr}/activities", self._list_activities),
+            ("PUT", rf"{pr}/participants/(?P<slug>[^/]+)", self._review),
+            ("POST", f"{pr}/merge", self._merge),
+            ("POST", f"{pr}/decline", self._decline),
+            ("POST", f"{pr}/reopen", self._reopen),
+        )
         for route in for_everybody:
             self.route(*route)
         required = f"/rest/required-builds/latest/{self.where}/condition"
         committers = f"{api}/settings/hooks/{re.escape(VERIFY_COMMITTER)}"
         for_admin: tuple[tuple[str, str, Endpoint], ...] = (
+            ("GET", f"{api}/webhooks", self._list_webhooks),
+            ("POST", f"{api}/webhooks", self._put_webhook),
+            ("PUT", rf"{api}/webhooks/(?P<number>\d+)", self._put_webhook),
             ("GET", f"{required}s", lambda request: _page(request, self.required_builds)),
             ("GET", committers, lambda _: {"enabled": self.verifies_committers}),
         )
@@ -110,7 +132,52 @@ class Bitbucket(Product):
         if has_moved and not is_new_branch:
             self._send_webhook("pr:from_ref_updated", pr, user)
 
+    def _resolve(self, name: str) -> str:
+        commit = self.git.find(name)
+        if commit is None:
+            raise ApiError(404, f"Commit '{name}' does not exist in this repository.")
+        return commit
+
+    def files_at(self, name: str) -> Files:
+        """The files at a branch or a commit."""
+        return self.git.commits[self._resolve(name)].files
+
+    def _list_commits(self, request: Request) -> Any:
+        until = self._resolve(request.query.get("until", MAIN))
+        since = request.query.get("since")
+        return self._commits_page(request, self.git.log(until, since and self._resolve(since)))
+
+    def _commits_page(self, request: Request, commits: Iterable[str]) -> Any:
+        return _page(request, [self._commit_json(self.git.commits[commit]) for commit in commits])
+
+    def _list_files(self, request: Request) -> Any:
+        return _page(request, sorted(self.files_at(request.query["at"])))
+
+    def _get_file(self, request: Request, path: str) -> Response:
+        files = self.files_at(request.query["at"])
+        if path not in files:
+            raise ApiError(404, f'The path "{path}" does not exist at this revision')
+        return Response(files[path], content_type="text/plain")
+
+    def _put_file(self, request: Request, path: str) -> Any:
+        """The way to commit over REST: one file at a time. `sourceBranch` starts a new branch."""
+        form = request.form()
+        branch = f"refs/heads/{form['branch'].removeprefix('refs/heads/')}"
+        start = self._resolve(form.get("sourceBranch") or branch)
+        if form.get("sourceBranch") and branch in self.git.branches:
+            raise ApiError(409, f"The branch {branch} exists already")
+        before = self.git.commits[start].files
+        files = {**before, path: form["content"]}
+        if files == before:
+            raise ApiError(409, "The file was not changed")
+        return self._commit_json(self.commit(branch, files, form["message"], request.user, start))
+
     # --- pull requests
+
+    def pull_request(self, number: str) -> PullRequest:
+        if int(number) not in self.pull_requests:
+            raise ApiError(404, f"Pull request {number} does not exist in this repository.")
+        return self.pull_requests[int(number)]
 
     def _add_activity(self, pr: PullRequest, action: str, user: str, **details: Any) -> None:
         activity = {"id": self.new_id(), "createdDate": now_ms(), "user": self._user_json(user)}
@@ -121,6 +188,126 @@ class Bitbucket(Product):
         payload = {"eventKey": event, "actor": actor, "pullRequest": self._pr_json(pr)}
         self.webhooks.send(event, payload)
 
+    def _list_pull_requests(self, request: Request) -> Any:
+        state = request.query.get("state", "OPEN")
+        found = [pr for pr in self.pull_requests.values() if state in (pr.state, "ALL")]
+        return _page(request, map(self._pr_json, reversed(found)))
+
+    def _open(self, request: Request) -> Any:
+        body = request.json()
+        branch, main = body["fromRef"]["id"], body["toRef"]["id"]
+        head, base = self._resolve(branch), self._resolve(main)
+        if any(pr.state == "OPEN" and pr.branch == branch for pr in self.pull_requests.values()):
+            raise ApiError(409, "Only one pull request may be open for a given source branch")
+        if not self.git.log(head, since=base):
+            raise ApiError(409, f"{main} is already up-to-date with branch {branch}")
+        number = max(self.pull_requests, default=0) + 1
+        pr = PullRequest(number, body["title"], request.user, branch, head, base, now_ms())
+        for reviewer in body.get("reviewers", ()):
+            pr.reviews[reviewer["user"]["name"]] = ("UNAPPROVED", "")
+        self.pull_requests[number] = pr
+        self._add_activity(pr, "OPENED", request.user)
+        self._send_webhook("pr:opened", pr, request.user)
+        return Response(self._pr_json(pr), 201)
+
+    def _rename(self, request: Request, number: str) -> Any:
+        pr, body = self.pull_request(number), request.json()
+        _require_version(pr, body.get("version"))
+        pr.title = body.get("title", pr.title)
+        pr.version += 1
+        self._send_webhook("pr:modified", pr, request.user)
+        return self._pr_json(pr)
+
+    def _delete(self, request: Request, number: str) -> Response:
+        pr = self.pull_request(number)
+        _require_version(pr, request.json()["version"])
+        if request.user != pr.author:
+            raise ApiError(403, "Only the author may delete a pull request")
+        del self.pull_requests[pr.id]
+        self._send_webhook("pr:deleted", pr, request.user)
+        return Response(status=204)
+
+    def _list_commits_of(self, request: Request, number: str) -> Any:
+        pr = self.pull_request(number)
+        # After a merge the main branch has them all, so what counts is the branch as it was then.
+        main = self.git.commits[pr.merge_commit].parents[0] if pr.merge_commit else pr.base
+        return self._commits_page(request, self.git.log(pr.head, since=main))
+
+    def _list_activities(self, request: Request, number: str) -> Any:
+        return _page(request, self.pull_request(number).activities)
+
+    def _review(self, request: Request, number: str, slug: str) -> Any:
+        pr, status = self.pull_request(number), request.json()["status"]
+        if slug != request.user.casefold():
+            raise ApiError(403, "You may only change your own status")
+        if request.user == pr.author:
+            raise ApiError(409, "Authors may not update their status")
+        pr.reviews[request.user] = (status, pr.head)
+        event = {"APPROVED": "approved", "UNAPPROVED": "unapproved"}.get(status, "needs_work")
+        action = "APPROVED" if status == "APPROVED" else "UNAPPROVED"
+        self._add_activity(pr, action, request.user)
+        self._send_webhook(f"pr:reviewer:{event}", pr, request.user)
+        return self._participant_json(pr, request.user, "REVIEWER")
+
+    def missing_builds(self, pr: PullRequest) -> list[str]:
+        """The required builds that have not passed yet."""
+        builds = self.builds.get(pr.head, {})
+        required = [key for rule in self.required_builds for key in rule["buildParentKeys"]]
+        return [key for key in required if builds.get(key, {}).get("state") != "SUCCESSFUL"]
+
+    def _merge(self, request: Request, number: str) -> Any:
+        pr = self.pull_request(number)
+        _require_version(pr, request.query.get("version"))
+        if missing := self.missing_builds(pr):
+            vetoes = [{"summaryMessage": f"Not all required builds are successful: {missing}"}]
+            raise ApiError(409, "A merge was vetoed", exceptionName=_VETO, vetoes=vetoes)
+        return self._pr_json(self.merge(pr, request.user))
+
+    def merge(self, pr: PullRequest, user: str) -> PullRequest:
+        main = self.git.branches[MAIN]
+        try:
+            files = self.git.merge(pr.head, main)
+        except ConflictError as error:
+            text = f"The pull request has a conflict in {error}"
+            raise ApiError(409, text, conflicted=True) from error
+        pr.state = "MERGED"
+        title = f"Merge pull request #{pr.id}: {pr.title}"
+        commit = self.commit(MAIN, files, title, user, main, pr.head)
+        pr.merge_commit = commit.id
+        pr.version += 1
+        about = {"id": commit.id, "displayId": commit.id[:11]}
+        self._add_activity(pr, "MERGED", user, commit=about)
+        self._send_webhook("pr:merged", pr, user)
+        return pr
+
+    def _decline(self, request: Request, number: str) -> Any:
+        pr = self.pull_request(number)
+        _require_version(pr, request.query.get("version"))
+        pr.state = "DECLINED"
+        pr.version += 1
+        self._add_activity(pr, "DECLINED", request.user)
+        self._send_webhook("pr:declined", pr, request.user)
+        return self._pr_json(pr)
+
+    def _reopen(self, request: Request, number: str) -> Any:
+        """No webhook: Bitbucket has none for this."""
+        pr = self.pull_request(number)
+        _require_version(pr, request.query.get("version"), state="DECLINED")
+        pr.state, pr.head = "OPEN", self.git.branches[pr.branch]
+        pr.version += 1
+        self._add_activity(pr, "REOPENED", request.user)
+        return self._pr_json(pr)
+
+    # --- settings, for an administrator
+
+    def _list_webhooks(self, request: Request) -> Any:
+        return _page(request, map(_webhook_json, self.webhooks.registered.values()))
+
+    def _put_webhook(self, request: Request, number: str = "") -> Any:
+        settings = request.json()
+        secret = settings.get("configuration", {}).get("secret", "")
+        return _webhook_json(self.webhooks.put(settings, number, secret=secret))
+
     # --- shapes
 
     def _user_json(self, login: str) -> dict[str, Any]:
@@ -128,6 +315,21 @@ class Bitbucket(Product):
             "name": login, "slug": login.casefold(), "id": self.logins.index(login) + 1,
             "displayName": login, "emailAddress": f"{login}@bank.example",
             "active": True, "type": "NORMAL",
+        }  # fmt: skip
+
+    def _commit_json(self, commit: Commit) -> dict[str, Any]:
+        author = commit.author
+        # An address that belongs to nobody here is only a name.
+        person = (
+            self._user_json(author)
+            if author in self.logins
+            else {"name": author, "emailAddress": f"{author}@elsewhere.example"}
+        )
+        return {
+            "id": commit.id, "displayId": commit.id[:11], "message": commit.message,
+            "author": person, "authorTimestamp": commit.at,
+            "committer": person, "committerTimestamp": commit.at,
+            "parents": [{"id": parent, "displayId": parent[:11]} for parent in commit.parents],
         }  # fmt: skip
 
     def _participant_json(self, pr: PullRequest, login: str, role: str) -> dict[str, Any]:
@@ -151,9 +353,23 @@ class Bitbucket(Product):
         }  # fmt: skip
 
 
+def _require_version(pr: PullRequest, version: object, state: str = "OPEN") -> None:
+    if pr.state != state:
+        raise ApiError(409, f"The pull request is {pr.state} already")
+    if str(version) != str(pr.version):
+        raise ApiError(409, "The pull request is out of date", exceptionName=_OUT_OF_DATE)
+
+
 def _ref_json(branch: str, commit: str) -> dict[str, Any]:
     name = branch.removeprefix("refs/heads/")
     return {"id": branch, "displayId": name, "latestCommit": commit, "type": "BRANCH"}
+
+
+def _webhook_json(webhook: Webhook) -> Mapping[str, Any]:
+    return {
+        "id": webhook.id, "name": webhook.name, "url": webhook.url, "events": list(webhook.events),
+        "active": True, "configuration": {"secret": "*****"} if webhook.secret else {},
+    }  # fmt: skip
 
 
 def _page(request: Request, values: Iterable[Any]) -> dict[str, Any]:

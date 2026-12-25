@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from uuid import uuid4
@@ -13,6 +14,7 @@ from lab.fakes.jira import Jira as FakeJira
 from lab.fakes.repository import MAIN
 from lab.fakes.web import InProcessTransport
 from lab.people import Person, Site, Workspace
+from ruledesk.adapters.bitbucket import Bitbucket
 from ruledesk.adapters.rest import Rest
 
 DESK, AUTHOR, REVIEWER, OFFICER = "rule-desk", "i.bondar", "O.Koval", "n.shevchuk"
@@ -42,6 +44,10 @@ class World:
         self._closers.append(rest.close)
         return rest
 
+    @property
+    def bitbucket(self) -> Bitbucket:
+        return Bitbucket(self.rest("Bitbucket"), *self.workspace.repository, main_branch="main")
+
     def close(self) -> None:
         for close in self._closers:
             close()
@@ -58,3 +64,22 @@ def fake_world(files: Mapping[str, str] = FIRST_FILES) -> World:
         confluence=Site("http://confluence.example", InProcessTransport(confluence)),
     )
     return World(workspace, tokens, (jira, bitbucket, confluence))
+
+
+_REAL = {
+    name: os.environ.get(f"RULE_DESK_CONTRACT_{name}", "")
+    for name in ("JIRA", "BITBUCKET", "CONFLUENCE", "TOKENS")
+}
+KINDS = ["fake", "real"] if any(_REAL.values()) else ["fake"]
+
+
+def real_world() -> World:
+    """Real products keep what a test leaves there, so names in the tests carry a random part."""
+    if missing := [name for name, value in _REAL.items() if not value]:
+        raise ValueError(f"RULE_DESK_CONTRACT_{missing[0]} is not set, but others are")
+    workspace = Workspace(
+        jira=Site(_REAL["JIRA"]),
+        bitbucket=Site(_REAL["BITBUCKET"]),
+        confluence=Site(_REAL["CONFLUENCE"]),
+    )
+    return World(workspace, dict(pair.split("=", 1) for pair in _REAL["TOKENS"].split(",")))

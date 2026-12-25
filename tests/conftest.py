@@ -13,6 +13,7 @@ import pytest
 from bank import Bank
 from hypothesis import settings
 from in_memory import Clock, InMemoryRegistry
+from world import KINDS, World, fake_world, real_world
 
 from ruledesk.adapters.oracle import Database, Login
 from ruledesk.adapters.registry import OracleRegistry
@@ -148,6 +149,14 @@ def any_registry(request: pytest.FixtureRequest) -> Registry:
         return InMemoryRegistry(Clock(datetime.now(UTC)))
     found: OracleRegistry = request.getfixturevalue("registry")
     return found
+
+
+@pytest.fixture(params=KINDS)
+def world(request: pytest.FixtureRequest) -> Iterator[World]:
+    """The products under contract."""
+    found = fake_world() if request.param == "fake" else real_world()
+    yield found
+    found.close()
 
 
 @pytest.fixture

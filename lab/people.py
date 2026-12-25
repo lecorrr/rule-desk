@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -60,6 +61,16 @@ class Person:
 
     # --- Bitbucket
 
+    def propose(self, title: str, branch: str, files: Mapping[str, str]) -> int:
+        """A branch off main with these files changed, and a pull request for it."""
+        self.commit(branch, files, title, start="main")
+        body = {
+            "title": title,
+            "fromRef": {"id": f"refs/heads/{branch}"},
+            "toRef": {"id": "refs/heads/main"},
+        }
+        return int(self._bitbucket.call("POST", f"{self._repository}/pull-requests", body)["id"])
+
     def commit(
         self, branch: str, files: Mapping[str, str], message: str, start: str | None = None
     ) -> str:
@@ -98,3 +109,33 @@ class Person:
         if path not in files["values"]:
             return None
         return self._bitbucket.text("GET", f"{self._repository}/raw/{quote(path)}", at=commit)
+
+    def approve(self, number: int, status: str = "APPROVED") -> None:
+        where = f"{self._repository}/pull-requests/{number}/participants/{self.login.casefold()}"
+        self._bitbucket.call("PUT", where, {"status": status})
+
+    def rename(self, number: int, title: str) -> None:
+        found = self._pull_request(number)
+        body = {"title": title, "version": found["version"], "reviewers": found["reviewers"]}
+        self._bitbucket.call("PUT", f"{self._repository}/pull-requests/{number}", body)
+
+    def merge(self, number: int) -> str:
+        """Returns the merge commit."""
+        self._finish(number, "merge")
+        where = f"{self._repository}/pull-requests/{number}/activities"
+        activities = self._bitbucket.get(where, limit=1000)["values"]
+        return str(next(a["commit"]["id"] for a in activities if a["action"] == "MERGED"))
+
+    def decline(self, number: int) -> None:
+        self._finish(number, "decline")
+
+    def delete(self, number: int) -> None:
+        body = {"version": self._pull_request(number)["version"]}
+        self._bitbucket.call("DELETE", f"{self._repository}/pull-requests/{number}", body)
+
+    def _finish(self, number: int, how: str) -> None:
+        where = f"{self._repository}/pull-requests/{number}/{how}"
+        self._bitbucket.call("POST", where, {}, version=self._pull_request(number)["version"])
+
+    def _pull_request(self, number: int) -> Any:
+        return self._bitbucket.get(f"{self._repository}/pull-requests/{number}")
