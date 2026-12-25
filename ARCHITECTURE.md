@@ -144,7 +144,9 @@ no engine can still hold the old rules in a cache.
 **An engine takes a client, not a document.** Daily limits belong to a client. Whoever holds the lock on the
 client's row decides its documents, in order. Two engines cannot both see room for the last payment under a
 limit, and one lock per transaction cannot deadlock.
-*Price:* a client who sends ten thousand documents at once is served by one engine.
+*Price:* a client who sends ten thousand documents at once is served by one engine. And a crash of Oracle can
+leave the row locked by a transaction that nobody has any more. Oracle undoes it for whoever waits for the
+row, so an engine that has passed a client over for five seconds waits for it once.
 
 **One implementation decides, live and in a replay.** And the replay proves itself first: with the rules of that
 time it has to come to every decision that the engine came to. If it does not, there is no forecast.

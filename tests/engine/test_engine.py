@@ -5,10 +5,12 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 
+import oracledb
 import pytest
 from bank import Bank, recent
 from samples import iban, rule, rule_set
@@ -152,6 +154,27 @@ def test_a_client_belongs_to_one_engine(bank: Bank) -> None:
     with store.work("11111111", 10) as mine, store.work("11111111", 10) as theirs:
         assert mine is not None
         assert theirs is None
+
+
+def test_an_engine_can_wait_for_a_client(bank: Bank) -> None:
+    """As it has to after a crash of Oracle, which leaves rows locked until somebody waits."""
+    bank.start(DAILY)
+    bank.send([recent(bank.environment, amount=100)])
+    store = EngineStore(bank.engine_login)
+    with ExitStack() as held, ThreadPoolExecutor(1) as other_engine:
+        held.enter_context(store.work("11111111", 10))
+
+        def wait_for_it() -> int:
+            with store.work("11111111", 10, wait=True) as claim:
+                assert claim is not None
+                return len(claim.work.waiting)
+
+        with pytest.raises(oracledb.DatabaseError, match=r"ORA-(00054|30006)"):
+            wait_for_it()
+        waiting = other_engine.submit(wait_for_it)
+        time.sleep(0.2)
+        held.close()
+        assert waiting.result() == 1
 
 
 @contextmanager

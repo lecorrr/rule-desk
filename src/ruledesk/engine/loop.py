@@ -27,6 +27,8 @@ FAILURES = Counter("rule_engine_failures_total", "Batches that failed and will b
 _CLIENTS_AT_ONCE = 200
 _LONGEST_PAUSE_SECONDS = 30.0
 _PATIENCE_SECONDS = 60.0
+_LONG_LOCKED_SECONDS = 5.0
+"""An engine has a client for less than a second. Then it is worth waiting for the lock."""
 _NO_COINCIDENCE = 3
 """So many clients in a row cannot be decided: then it is not about the clients."""
 
@@ -49,13 +51,16 @@ class Engine:
         self._in_force = ""
         self._last_success = monotonic()
         self._troubled: dict[str, _Trouble] = {}
+        self._locked_since: dict[str, float] = {}
+        self._waits_again_at = 0.0
 
     def problems(self) -> list[str]:
         """What is wrong, for the health check. The log names the clients."""
         now, found = monotonic(), []
         if (seconds := now - self._last_success) >= _PATIENCE_SECONDS:
             found.append(f"no success for {seconds:.0f} s")
-        waited = [now - trouble.since for trouble in list(self._troubled.values())]
+        since = [trouble.since for trouble in list(self._troubled.values())]
+        waited = [now - moment for moment in since + list(self._locked_since.values())]
         if stuck := [seconds for seconds in waited if seconds >= _PATIENCE_SECONDS]:
             found.append(
                 f"clients that get no decisions: {len(stuck)}, the first for {max(stuck):.0f} s"
@@ -83,6 +88,9 @@ class Engine:
         when it is not about one client or two."""
         clients = self._store.clients_waiting(_CLIENTS_AT_ONCE + len(self._troubled))
         self._troubled = {who: self._troubled[who] for who in clients if who in self._troubled}
+        self._locked_since = {
+            who: self._locked_since[who] for who in clients if who in self._locked_since
+        }
         if not clients:
             self._last_success = monotonic()
             return 0
@@ -123,9 +131,16 @@ class Engine:
 
     def decide_for(self, client_code: str) -> int:
         decisions: Sequence[Decided] = ()
+        wait = self._waits_for(client_code)
         try:
-            with BATCH_SECONDS.time(), self._store.work(client_code, self._batch) as claim:
-                if claim is not None:
+            with (
+                BATCH_SECONDS.time(),
+                self._store.work(client_code, self._batch, wait=wait) as claim,
+            ):
+                if claim is None:
+                    self._locked_since.setdefault(client_code, monotonic())
+                else:
+                    self._locked_since.pop(client_code, None)
                     outcome = decide(claim.work, self._decider(claim.work.digest))
                     claim.finish(outcome)
                     decisions = outcome.decisions
@@ -140,6 +155,16 @@ class Engine:
         for one in decisions:
             DECIDED.labels(one.decision.action.value).inc()
         return len(decisions)
+
+    def _waits_for(self, client_code: str) -> bool:
+        """Whether this client was locked for so long that the engine should wait for it. Not for
+        many of them one after the other, because meanwhile nobody else is served."""
+        now = monotonic()
+        is_long = now - self._locked_since.get(client_code, now) >= _LONG_LOCKED_SECONDS
+        if not is_long or now < self._waits_again_at:
+            return False
+        self._waits_again_at = now + _LONG_LOCKED_SECONDS
+        return True
 
     def _decider(self, digest: str) -> Decider:
         """A rule set never changes, so it is read once. Only the last few are kept."""

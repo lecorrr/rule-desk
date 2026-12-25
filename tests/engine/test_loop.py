@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import oracledb
@@ -12,6 +13,7 @@ import pytest
 from samples import rule, rule_set
 
 from ruledesk.core.model import RuleSet
+from ruledesk.engine.batch import Outcome, Work
 from ruledesk.engine.loop import Engine
 from ruledesk.engine.store import Claim, EngineStore
 
@@ -29,7 +31,7 @@ class _Failing(EngineStore):
         self._code, self._message = code, message
 
     @contextmanager
-    def work(self, client_code: str, limit: int) -> Iterator[Claim | None]:
+    def work(self, client_code: str, limit: int, *, wait: bool = False) -> Iterator[Claim | None]:
         if self._code:
             raise _database_error(self._code, self._message)
         yield None
@@ -59,6 +61,14 @@ def test_any_other_broken_key_is_no_race(key: str) -> None:
         Engine(store, 200).decide_for("11111111")
 
 
+class _Finished(Claim):
+    def __init__(self, work: Work) -> None:
+        self.work = work
+
+    def finish(self, outcome: Outcome) -> None:
+        pass
+
+
 class _Several(EngineStore):
     """Clients that wait, of whom some cannot be decided."""
 
@@ -70,11 +80,15 @@ class _Several(EngineStore):
         return [*self.waiting][:limit]
 
     @contextmanager
-    def work(self, client_code: str, limit: int) -> Iterator[Claim | None]:
+    def work(self, client_code: str, limit: int, *, wait: bool = False) -> Iterator[Claim | None]:
         self.asked.append(client_code)
         if client_code in self.broken:
             raise RuntimeError(f"a document of {client_code} changed")
-        yield None
+        moment = datetime(2026, 12, 1, tzinfo=UTC)
+        yield _Finished(Work(client_code, 0, 1, "digest", moment, [], {}))
+
+    def rules(self, digest: str) -> RuleSet:
+        return rule_set(rule("small", amount={"at_most": "100.00"}))
 
     def asked_now(self, engine: Engine) -> str:
         self.asked.clear()
@@ -123,6 +137,49 @@ def test_rests_do_not_grow_forever(monkeypatch: pytest.MonkeyPatch) -> None:
             times.append(now - 1_000)
         now += 1
     assert times == [0, 1, 3, 7, 15, 31, 61, 91, 121, 151, 181]
+
+
+class _Locked(EngineStore):
+    """Clients that somebody has. Notes for whom the engine waited, and when."""
+
+    def __init__(self, waiting: str, clock: Callable[[], float]) -> None:
+        self.waiting, self._clock = waiting, clock
+        self.waits: list[tuple[str, float]] = []
+
+    def clients_waiting(self, limit: int) -> list[str]:
+        return [*self.waiting]
+
+    @contextmanager
+    def work(self, client_code: str, limit: int, *, wait: bool = False) -> Iterator[Claim | None]:
+        if wait:
+            self.waits.append((client_code, self._clock()))
+            raise _database_error(30006, "resource busy; acquire with WAIT timeout expired")
+        yield None
+
+
+def test_an_engine_waits_for_a_client_that_stays_locked(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 0.0
+    monkeypatch.setattr("ruledesk.engine.loop.monotonic", lambda: now)
+    store = _Locked("a", lambda: now)
+    engine = Engine(store)
+    while now < 61:
+        engine.run_once()
+        now += 1
+    assert [when for _, when in store.waits] == list(range(5, 61, 5))
+    assert engine.problems() == ["clients that get no decisions: 1, the first for 61 s"]
+    store.waiting = ""
+    engine.run_once()
+    assert engine.problems() == []
+
+
+def test_an_engine_waits_for_one_client_and_not_for_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 0.0
+    monkeypatch.setattr("ruledesk.engine.loop.monotonic", lambda: now)
+    store = _Locked("abcdefgh", lambda: now)
+    engine = Engine(store)
+    for now in (0.0, 5.0, 6.0):  # noqa: B007 - the clock of the engine
+        engine.run_once()
+    assert len(store.waits) == 1
 
 
 def test_many_failures_in_a_row_are_not_about_the_clients() -> None:

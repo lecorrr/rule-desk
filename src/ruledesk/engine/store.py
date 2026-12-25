@@ -17,6 +17,10 @@ from ruledesk.errors import RuleDeskError
 _STATUS = {Action.POST: "posted", Action.REVIEW: "in_review", Action.REJECT: "rejected"}
 
 
+_TAKE = "SELECT decided FROM clients WHERE code = :code FOR UPDATE SKIP LOCKED"
+_TAKE_WAITING = "SELECT decided FROM clients WHERE code = :code FOR UPDATE WAIT 1"
+
+
 class NoRulesError(RuleDeskError):
     """Nobody has put any rules in force here yet."""
 
@@ -53,17 +57,18 @@ class EngineStore:
             return read_content(content, digest)
 
     @contextmanager
-    def work(self, client_code: str, limit: int) -> Iterator[Claim | None]:
+    def work(self, client_code: str, limit: int, *, wait: bool = False) -> Iterator[Claim | None]:
         """The client's next documents, or None when another engine has the client or nothing waits.
 
         The client and the rules stay locked until the block ends. What was not finished by then is
         as if it had never been started.
+
+        After a crash of Oracle a row can stay locked by a transaction that nobody has any more.
+        Oracle undoes it for whoever waits for the row, and SKIP LOCKED never does. So with `wait`
+        this waits for a second, and raises when somebody really has the client for longer.
         """
         with self._database.transaction() as cursor:
-            cursor.execute(
-                "SELECT decided FROM clients WHERE code = :code FOR UPDATE SKIP LOCKED",
-                code=client_code,
-            )
+            cursor.execute(_TAKE_WAITING if wait else _TAKE, code=client_code)
             row = cursor.fetchone()
             work = None if row is None else _read_work(cursor, client_code, row[0], limit)
             yield Claim(cursor, work) if work is not None and work.waiting else None
