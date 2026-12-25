@@ -36,7 +36,7 @@ from ruledesk.core.policy import POLICY_FILE, Policy
 from ruledesk.core.reading import UnreadableError, read_model
 from ruledesk.core.replay import Comparison
 from ruledesk.core.watching import Observation, judge
-from ruledesk.desk.loops import for_each
+from ruledesk.desk.loops import Round
 from ruledesk.desk.records import Records
 from ruledesk.ports import (
     CodeHost,
@@ -69,6 +69,7 @@ class Deployer:
         self._test = test
         self._production = production
         self._records = records
+        self.round = Round(self._follow)
         self.drift: str | None = None
         """Rules in production that no release has put there, for the health check."""
 
@@ -77,7 +78,7 @@ class Deployer:
         self._record_rollback()
         under_way = self._registry.changes(UNDER_WAY)
         under_way.sort(key=lambda change: change.stage is not Stage.WATCH)  # money first
-        for_each([change.pull_request for change in under_way], self._follow)
+        self.round.run([change.pull_request for change in under_way])
         self._check_for_drift()
         stages = {change.stage for change in self._registry.changes(UNDER_WAY)}
         return _LOOK_SECONDS if stages & {Stage.TEST, Stage.WATCH} else None

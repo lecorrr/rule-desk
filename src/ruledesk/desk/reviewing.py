@@ -19,7 +19,7 @@ from ruledesk.core.flow import (
     review,
 )
 from ruledesk.desk.checking import Checker
-from ruledesk.desk.loops import for_each
+from ruledesk.desk.loops import Round
 from ruledesk.desk.records import Records
 from ruledesk.ports import Environment, Products, Registry
 
@@ -42,10 +42,11 @@ class Reviewer:
         self._production = production
         self._checker = checker
         self._records = records
+        self.round = Round(self._follow)
 
     def run_once(self) -> None:
         waiting = [change.pull_request for change in self._registry.changes(BEFORE_MERGE)]
-        for_each(sorted({*self._code.open_pull_requests(), *waiting}), self._follow)
+        self.round.run(sorted({*self._code.open_pull_requests(), *waiting}))
 
     def _follow(self, number: int) -> None:
         change = self._registry.change(number)

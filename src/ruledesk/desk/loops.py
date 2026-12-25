@@ -27,18 +27,43 @@ _PAUSE_PER_RUN = 9
 """Urgent runs take a tenth of the time at most. The databases they read have other work."""
 
 
-def for_each(numbers: Iterable[int], follow: Callable[[int], None]) -> None:
-    """Follows one pull request after another. One that fails does not hold up the rest."""
-    for number in numbers:
+class Round:
+    """Follows one pull request after another, again in each run. One that fails does not hold up
+    the rest, and one that keeps failing is a problem for the health check."""
+
+    def __init__(self, follow: Callable[[int], None]) -> None:
+        self._follow = follow
+        self._failing_since: dict[int, float] = {}
+
+    def run(self, numbers: Iterable[int]) -> None:
+        failed = [number for number in numbers if not self._succeeds(number)]
+        now = monotonic()
+        self._failing_since = {number: self._failing_since.get(number, now) for number in failed}
+
+    def _succeeds(self, number: int) -> bool:
         try:
-            follow(number)
-        except UnavailableError:
-            raise  # the next one would not get through either
+            self._follow(number)
         except StaleChangeError as error:
             log.info("%s, the next run reads it again", error)
+        except UnavailableError as error:
+            # Another one may get through: a product can fail over one of them and no other.
+            FAILURES.labels(threading.current_thread().name).inc()
+            log.warning("pull request %d has to wait: %s", number, error)
+            return False
         except Exception:
             FAILURES.labels(threading.current_thread().name).inc()
             log.exception("pull request %d: failed, will be tried again", number)
+            return False
+        return True
+
+    def problems(self, patience_seconds: float) -> list[str]:
+        """The pull requests that have failed in every run for longer than this."""
+        waited = {number: monotonic() - since for number, since in self._failing_since.items()}
+        return [
+            f"pull request {number} has failed for {seconds:.0f} s"
+            for number, seconds in waited.items()
+            if seconds > patience_seconds
+        ]
 
 
 class Loop:

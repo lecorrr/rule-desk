@@ -7,6 +7,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Any
 
 import pytest
 from harness import Harness, new_harness, rules
@@ -14,7 +15,7 @@ from samples import repository
 
 from ruledesk.core.change import Stage
 from ruledesk.desk import loops, service
-from ruledesk.desk.loops import Loop, for_each
+from ruledesk.desk.loops import Loop, Round
 from ruledesk.desk.service import Desk
 from ruledesk.ports import StaleChangeError, UnavailableError
 
@@ -38,6 +39,7 @@ def wait_until(done: Callable[[], bool], what: str) -> None:
 
 
 def test_one_failure_does_not_hold_up_the_others(caplog: pytest.LogCaptureFixture) -> None:
+    """Neither a bug nor a product that cannot answer for this one."""
     seen = []
 
     def follow(number: int) -> None:
@@ -46,24 +48,37 @@ def test_one_failure_does_not_hold_up_the_others(caplog: pytest.LogCaptureFixtur
             raise ValueError("a bug")
         if number == 2:
             raise StaleChangeError("pull request 2 was saved by somebody else")
+        if number == 3:
+            raise UnavailableError("Bitbucket: 500")
 
-    for_each([1, 2, 3], follow)
-    assert seen == [1, 2, 3]
-    assert [(r.levelname, r.message.split(",")[0]) for r in caplog.records] == [
-        ("ERROR", "pull request 1: failed")
+    Round(follow).run([1, 2, 3, 4])
+    assert seen == [1, 2, 3, 4]
+    assert [(r.levelname, r.message) for r in caplog.records] == [
+        ("ERROR", "pull request 1: failed, will be tried again"),
+        ("WARNING", "pull request 3 has to wait: Bitbucket: 500"),
     ]
 
 
-def test_an_unavailable_product_ends_the_run() -> None:
-    seen = []
+def test_a_pull_request_that_keeps_failing_is_a_problem(monkeypatch: pytest.MonkeyPatch) -> None:
+    now, broken = 1_000.0, {5, 6}
+    monkeypatch.setattr(loops, "monotonic", lambda: now)
 
     def follow(number: int) -> None:
-        seen.append(number)
-        raise UnavailableError("Bitbucket: no answer")
+        if number in broken:
+            raise TimeoutError("the replay takes too long")
 
-    with pytest.raises(UnavailableError):
-        for_each([1, 2, 3], follow)
-    assert seen == [1]
+    found = Round(follow)
+    found.run([4, 5, 6, 7])
+    assert found.problems(60) == []
+    now += 40
+    broken.remove(6)
+    found.run([4, 5, 6, 7])
+    broken.add(6)
+    now += 40
+    found.run([4, 5, 6, 7])
+    assert found.problems(60) == ["pull request 5 has failed for 80 s"], "6 worked in between"
+    found.run([4, 6, 7])
+    assert found.problems(60) == [], "it is not followed any more"
 
 
 @contextmanager
@@ -285,3 +300,25 @@ def test_a_loop_that_keeps_failing_makes_the_health_check_fail(
         found = harness.desk.problems()
         assert any(problem.startswith("review has had no success for") for problem in found)
     assert harness.desk.problems() == [], "a desk that stands by is well"
+
+
+def test_a_watch_that_cannot_be_judged_makes_the_health_check_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody compares production with the forecast then, and nothing would roll bad rules back."""
+    harness = new_harness()
+    number = harness.propose(repository("2 000.00"))
+    harness.advance(number, Stage.WATCH)
+    harness.documents(harness.production, 50_000)
+
+    def takes_too_long(_: Any) -> Any:
+        raise TimeoutError("the replay")
+
+    monkeypatch.setattr(harness.production, "replay", takes_too_long)
+    with at_work(harness.desk):
+        wait_until(lambda: harness.desk.deployer.round._failing_since != {}, "the first failure")
+        assert harness.desk.problems() == []
+        later = time.monotonic() + 1000
+        monkeypatch.setattr(loops, "monotonic", lambda: later)
+        found = harness.desk.problems()
+        assert any(one.startswith(f"pull request {number} has failed for") for one in found)

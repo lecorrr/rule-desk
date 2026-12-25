@@ -75,6 +75,8 @@ class Desk:
             for loop in self._loops
             if loop.seconds_since_success() > self._patience_seconds
         ]
+        for one in (self.reviewer.round, self.deployer.round):
+            found += one.problems(self._patience_seconds)
         return [*found, self.deployer.drift] if self.deployer.drift else found
 
     def run(self, stop: threading.Event) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 from harness import Harness, new_harness, rules
 from samples import iban, repository, rules_file
@@ -349,3 +350,23 @@ def test_texts_from_people_do_not_carry_account_numbers(harness: Harness) -> Non
     texts += harness.person(AUTHOR).comments_on("RULE-1")
     assert "UA…" in str(texts)
     assert iban(1) not in str(texts)
+
+
+def test_a_pull_request_without_an_answer_does_not_block_the_next(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bitbucket fails over the commits of one, and the other is as well as ever."""
+    first = harness.propose(repository("2 000.00"))
+    second = harness.propose(repository("500.00"), title="Знизити ліміт")
+    connection = harness.connections["Bitbucket"]
+    answer = connection.handle_request
+
+    def handle_request(request: httpx.Request) -> httpx.Response:
+        if f"/pull-requests/{first}/commits" in request.url.path:
+            return httpx.Response(500)
+        return answer(request)
+
+    monkeypatch.setattr(connection, "handle_request", handle_request)
+    harness.run()
+    assert harness.registry.change(first) is None
+    assert harness.stage(second) is Stage.APPROVAL
