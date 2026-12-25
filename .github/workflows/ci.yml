@@ -41,7 +41,7 @@ jobs:
           version: 0.11.32
       - run: make mutants
 
-  # The lab from nothing, and two changes of the rules on their whole way through it.
+  # The lab from nothing, two changes of the rules on their whole way through it, and the drill.
   demo:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -51,6 +51,7 @@ jobs:
           persist-credentials: false
       - run: make up
       - run: make demo
+      - run: make drill
       - run: make status
       - if: failure()
         run: docker compose logs --tail 200

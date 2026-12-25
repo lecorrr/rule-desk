@@ -9,8 +9,8 @@ unexport PYTHONPATH
 RUN := uv run --locked
 ONCE := docker compose run --rm --no-TTY
 
-.PHONY: help env databases build up demo status down clean format lint long test check mutants \
-	audit
+.PHONY: help env databases build up demo drill status down clean format lint long test check \
+	mutants audit
 
 help: ## List the targets
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-11s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -41,6 +41,9 @@ up: databases build ## The whole lab: a bank with a month of history, the desk, 
 
 demo: ## Two changes on their whole way, one kept and one rolled back: five minutes
 	$(ONCE) demo
+
+drill: ## Bad rules in production, and the desk and the products are killed: a minute and a half
+	@scripts/drill.sh
 
 status: ## Which rules are in force, and what is on its way
 	@docker compose exec desk rule-desk status
