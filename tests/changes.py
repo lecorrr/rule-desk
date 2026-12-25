@@ -60,3 +60,8 @@ def change(stage: Stage, **fields: Any) -> Change:
         "updated_at": NOON,
     }
     return Change.model_validate(known | fields)
+
+
+def new(stage: Stage = Stage.CHECKING, **fields: Any) -> Change:
+    """A change of which nothing is known yet."""
+    return change(stage, **{"check": None, "release": None, "approvals": ()} | fields)
