@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+import xml.etree.ElementTree as ET
 from collections.abc import Callable
 
 import pytest
@@ -12,6 +13,7 @@ from hypothesis import strategies as st
 from markdown_it import MarkdownIt
 
 from ruledesk.adapters.bitbucket import markdown
+from ruledesk.adapters.confluence import storage_format
 from ruledesk.adapters.jira import wiki_markup
 from ruledesk.core.text import Blocks, Bullets, Heading, Link, Table, one_line, paragraph
 
@@ -67,6 +69,16 @@ def test_two_lists_in_a_row_stay_two_in_bitbucket() -> None:
         markdown((Bullets(items=("a", "b")), Bullets(items=("c",))))
     )
     assert re.findall(r"<ul>|<li>(.*?)</li>", page) == ["", "a", "b", "", "c"]
+
+
+@_with_known
+@given(st.one_of(TEXTS, st.text(min_size=1, max_size=20)))
+def test_confluence_shows_the_text_itself(text: str) -> None:
+    body = ET.fromstring(f"<body>{storage_format(everywhere(text))}</body>")  # noqa: S314
+    shown = ["".join(cell.itertext()) for cell in body.iter() if cell.tag in ("h2", "li", "td")]
+    assert len(shown) == 5
+    assert len(set(shown)) == 1
+    assert "<script" not in storage_format(everywhere("<script>alert(1)</script>"))
 
 
 @_with_known

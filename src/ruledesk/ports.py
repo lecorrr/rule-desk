@@ -239,3 +239,10 @@ class Tracker(Protocol):
 
     def report_incident(self, about: str, title: str, blocks: Blocks, mark: str) -> str:
         """An issue about a release that was rolled back. Returns its key, also when it exists."""
+
+
+class Wiki(Protocol):
+    """Confluence, one space."""
+
+    def put_page(self, title: str, blocks: Blocks) -> str:
+        """Creates the page or brings it up to date. Returns its id."""

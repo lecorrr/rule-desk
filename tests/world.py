@@ -15,6 +15,7 @@ from lab.fakes.repository import MAIN
 from lab.fakes.web import InProcessTransport
 from lab.people import Person, Site, Workspace
 from ruledesk.adapters.bitbucket import Bitbucket
+from ruledesk.adapters.confluence import Confluence
 from ruledesk.adapters.jira import Jira, Project
 from ruledesk.adapters.rest import Rest
 from ruledesk.core.change import Stage
@@ -59,6 +60,10 @@ class World:
         incident = self.workspace.incident_type
         project = Project(self.workspace.project, statuses, "emergency", incident)
         return Jira(self.rest("Jira"), project)
+
+    @property
+    def confluence(self) -> Confluence:
+        return Confluence(self.rest("Confluence"), self.workspace.space, HOME)
 
     def close(self) -> None:
         for close in self._closers:
