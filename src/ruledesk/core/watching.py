@@ -3,6 +3,8 @@
 The forecast sets a budget. In the hours of a watch, no more may change than changed in the worst
 stretch of as many hours in the replayed month, plus the slack that the policy allows. Clients send
 documents in bursts (a payroll file is five hundred at once) and the month already holds bursts.
+Documents that were waiting when the rules changed have a budget of their own: one that waited for
+ten days would otherwise buy ten days of surprises.
 """
 
 from __future__ import annotations
@@ -67,14 +69,20 @@ def _surprises(policy: WatchPolicy, forecast: Comparison, observed: Observation)
         waited = observed.now - observed.oldest_waiting
         if waited > timedelta(minutes=policy.waiting_minutes):
             found.append(f"документи не вирішуються вже {int(waited.total_seconds() // 60)} хв")
-    started = min(observed.since, observed.first_submitted or observed.since)
-    hours = _clock_hours(started, observed.now)
+    rollout = _clock_hour(observed.since)
+    started = min(rollout, observed.first_submitted or rollout)
     for name, what in (
         ("loosened", "пропущено м'якше, ніж раніше"),
         ("tightened", "зупинено суворіше, ніж раніше"),
     ):
-        so_far = sum(getattr(comparison, name).values(), Tally())
-        found += _over_budget(policy, so_far, worst_stretch(getattr(forecast, name), hours), what)
+        by_hour, foreseen = getattr(comparison, name), getattr(forecast, name)
+        new = sum((tally for hour, tally in by_hour.items() if hour >= rollout), Tally())
+        worst = worst_stretch(foreseen, _clock_hours(rollout, observed.now))
+        found += _over_budget(policy, new, worst, what)
+        if started < rollout:
+            late = sum((tally for hour, tally in by_hour.items() if hour < rollout), Tally())
+            worst = worst_stretch(foreseen, _clock_hours(started, rollout) - 1)
+            found += _over_budget(policy, late, worst, f"з поданого до викочування {what}")
     return found
 
 
@@ -91,7 +99,10 @@ def _over_budget(policy: WatchPolicy, so_far: Tally, worst: Tally, what: str) ->
     return []
 
 
+def _clock_hour(moment: datetime) -> datetime:
+    return moment.replace(minute=0, second=0, microsecond=0)
+
+
 def _clock_hours(start: datetime, end: datetime) -> int:
-    """How many hours of the clock a stretch of time touches."""
-    first = start.replace(minute=0, second=0, microsecond=0)
-    return int((end - first).total_seconds() // 3600) + 1
+    """How many hours of the clock a stretch of time touches, the one that begins at `end` too."""
+    return int((end - _clock_hour(start)).total_seconds() // 3600) + 1

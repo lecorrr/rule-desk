@@ -160,6 +160,7 @@ def test_a_surprise_rolls_the_release_back(harness: Harness) -> None:
     """Three times as many payments of this size as in any hour of the forecast."""
     number = harness.propose(repository("2 000.00"))
     harness.advance(number, Stage.WATCH)
+    harness.clock.forward(minutes=1)
     harness.documents(harness.production, *[150_000] * 3)
     harness.run()
     change = harness.change(number)

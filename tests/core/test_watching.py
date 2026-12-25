@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -99,16 +100,54 @@ def test_the_verdict(production: Observation, verdict: Verdict, reason: str | No
     assert reason is None or reasons == [reason]
 
 
-def test_documents_that_were_waiting_before_bring_their_hours_along() -> None:
-    """The engine was down for an hour, so the first minutes hold two hours of documents."""
-    late = observed(minutes=5, loosened=Tally(count=35), first_submitted=NOON - HOUR)
-    assert judge(POLICY, FORECAST, late).verdict is Verdict.WAIT
+def after_an_outage(late: Tally, new: Tally, first_submitted: datetime) -> Observation:
+    """Five minutes after a rollout at noon, with documents that had been waiting."""
+    hours = (Hour(start=NOON - HOUR, loosened=late), Hour(start=NOON, loosened=new))
+    return Observation(
+        since=NOON,
+        now=NOON + timedelta(minutes=5),
+        comparison=Comparison(documents=Tally(count=200), hours=hours),
+        first_submitted=first_submitted,
+        oldest_waiting=None,
+    )
 
 
-def test_the_last_moment_of_an_hour_belongs_to_that_hour() -> None:
-    """The clock strikes right after the rollout, and the watch has touched two hours."""
-    just_before = NOON - timedelta.resolution
-    production = observed(minutes=0, loosened=Tally(count=35), first_submitted=just_before)
+@pytest.mark.parametrize(
+    ("late", "new", "waited", "reason"),
+    [
+        (27, 27, timedelta(minutes=60), None),
+        (
+            28,
+            0,
+            timedelta(minutes=60),
+            "з поданого до викочування пропущено м'якше, ніж раніше: 28",
+        ),
+        (0, 28, timedelta(minutes=60), "пропущено м'якше, ніж раніше: 28 документів"),
+        # an hour more, so the worst two hours count: 20 documents, which makes 35
+        (35, 0, timedelta(minutes=61), None),
+        (36, 0, timedelta(minutes=120), "до викочування пропущено м'якше, ніж раніше: 36"),
+        # one that waited for ten days changes nothing for those that came since
+        (1, 28, timedelta(days=10), "прогноз допускав 27"),
+    ],
+)
+def test_documents_that_were_waiting_have_a_budget_of_their_own(
+    late: int, new: int, waited: timedelta, reason: str | None
+) -> None:
+    production = after_an_outage(Tally(count=late), Tally(count=new), NOON - waited)
+    found = judge(POLICY, FORECAST, production)
+    if reason is None:
+        assert found.verdict is Verdict.WAIT
+    else:
+        (text,) = found.reasons
+        assert reason in text.replace("\u00a0", " ")
+
+
+def test_a_rollout_in_the_middle_of_an_hour_shares_it_with_what_came_before() -> None:
+    """Submitted in the same hour of the clock, one minute before the rollout."""
+    production = replace(
+        after_an_outage(Tally(), Tally(count=27), NOON + timedelta(minutes=2)),
+        since=NOON + timedelta(minutes=3),
+    )
     assert judge(POLICY, FORECAST, production).verdict is Verdict.WAIT
 
 
