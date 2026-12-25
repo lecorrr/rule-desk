@@ -232,7 +232,7 @@ def test_a_pull_request_that_is_gone_is_the_end() -> None:
 # --- a check gets old
 
 
-def aged(days: float, pull_request: PullRequest, check: Check, issue: Issue = ISSUE) -> Step:
+def aged(days: float, pull_request: PullRequest, check: Check, issue: Issue | None = ISSUE) -> Step:
     production = replace(IN_PRODUCTION, now=NOON + timedelta(days=days))
     known = change(Stage.APPROVED, check=check)
     return review(known, pull_request, issue, production, REQUEST)
@@ -242,6 +242,9 @@ def test_a_check_is_repeated_after_a_week() -> None:
     assert aged(6.99, REVIEWED, CHECK) == MoveTo(Stage.APPROVED, ("злиття пул-реквесту",), (KOVAL,))
     assert aged(7, REVIEWED, CHECK) == RunCheck(SUBJECT)
     assert aged(7, REVIEWED, HIGH, approved_in_jira(entry=41)) == RunCheck(SUBJECT, 41)
+    nameless = SUBJECT.model_copy(update={"issue": None})
+    no_issue = CHECK.model_copy(update={"subject": nameless})
+    assert aged(7, REVIEWED, no_issue, issue=None) == RunCheck(nameless)
 
 
 def test_the_officer_approves_the_new_forecast() -> None:

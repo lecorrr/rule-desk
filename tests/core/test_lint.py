@@ -242,12 +242,28 @@ def small(**when: Any) -> dict[str, Any]:
             ],
             RaisedDay("Правило other", None),
         ),
+        (
+            [],
+            [
+                small(today={"total_at_most": "7.00"}),
+                rule("other", today={"total_at_most": "9.00"}, channel=["web"]),
+            ],
+            RaisedDay("Правило other", 900),
+        ),
+        (  # a limit for the payees of a list holds for a rule about the same list
+            [],
+            [
+                rule("stop", "review", today={"total_over": "9.00"}, payee={"in_list": "own"}),
+                rule("own", payee={"in_list": "own"}),
+            ],
+            RaisedDay("Правило own", 900),
+        ),
     ],
 )
 def test_the_rule_that_lets_more_through_for_one_client_in_a_day(
     before: list[Any], after: list[Any], expected: RaisedDay | None
 ) -> None:
-    lists = {"treasury": tax_ids("99000001")}
+    lists = {"treasury": tax_ids("99000001"), "own": tax_ids("99000002")}
     old, new = (rule_set(TREASURY, *rules, lists=lists) for rules in (before, after))
     assert raised_day(old, new) == expected
 
