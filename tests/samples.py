@@ -12,6 +12,8 @@ from hypothesis import strategies as st
 from lab.bank import world as bank_world
 from ruledesk.core.deciding import Case, Posted
 from ruledesk.core.model import Conditions, Document, Facts, RuleSet
+from ruledesk.core.policy import Policy
+from ruledesk.core.reading import read_model
 
 NOON = datetime(2026, 10, 14, 9, 0, tzinfo=UTC)
 """A Wednesday, noon in Kyiv."""
@@ -61,6 +63,25 @@ def tax_ids(*entries: str) -> dict[str, Any]:
 
 def ibans(*numbers: int) -> dict[str, Any]:
     return {"kind": "iban", "title": "Список рахунків", "entries": [iban(n) for n in numbers]}
+
+
+POLICY_TEXT = """\
+reviewers: [O.Koval, i.bondar]
+risk_officers: [n.shevchuk]
+replay: {days: 30, documents: 1000}
+high_impact:
+  changed_percent: 1.5
+  newly_posted_per_day: 1 000.00
+  payment_without_person: 500 000.00
+windows:
+  - {days: [mon, tue, wed, thu], hours: 10:00-16:00}
+  - {days: [fri], hours: 10:00-12:00}
+freezes:
+  - {first: 2026-12-28, last: 2027-01-03, title: Закриття року}
+test: {documents: 100}
+watch: {minutes: 120, documents: 1000, slack_percent: 50, slack_documents: 5, waiting_minutes: 10}
+"""
+POLICY = read_model(Policy, {"policy.yaml": POLICY_TEXT}, "policy.yaml")
 
 
 # --- a rules repository
