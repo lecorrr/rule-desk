@@ -9,8 +9,8 @@ unexport PYTHONPATH
 RUN := uv run --locked
 ONCE := docker compose run --rm --no-TTY
 
-.PHONY: help env databases build up demo drill status down clean format lint long test check \
-	mutants audit
+.PHONY: help env databases build up running demo drill status down clean format lint long test \
+	check mutants audit
 
 help: ## List the targets
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-11s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -27,7 +27,8 @@ build: ## The two images
 	docker compose build desk fake-atlassian
 
 up: databases build ## The whole lab: a bank with a month of history, the desk, the fakes
-	docker compose up --detach --wait fake-atlassian
+	docker compose up --detach --wait fake-atlassian || { \
+		echo "If another program has one of the ports, change it in .env, and again: make up" >&2; exit 1; }
 	$(ONCE) setup
 	$(ONCE) desk rule-desk bootstrap
 	$(ONCE) history
@@ -39,13 +40,17 @@ up: databases build ## The whole lab: a bank with a month of history, the desk, 
 	@echo "The desk    http://$$(docker compose port desk 8701)/healthz"
 	@echo "Next: make demo"
 
-demo: ## Two changes on their whole way, one kept and one rolled back: five minutes
+running:
+	@[[ -n $$(docker compose ps --quiet desk) ]] || { \
+		echo "the lab is not running, start it with: make up" >&2; exit 1; }
+
+demo: running ## Two changes on their whole way, one kept and one rolled back: five minutes
 	$(ONCE) demo
 
-drill: ## Bad rules in production, and the desk and the products are killed: a minute and a half
+drill: running ## Bad rules in production, and the desk and the products are killed: a minute and a half
 	@scripts/drill.sh
 
-status: ## Which rules are in force, and what is on its way
+status: running ## Which rules are in force, and what is on its way
 	@docker compose exec desk rule-desk status
 
 down: ## Stop the lab and keep its data

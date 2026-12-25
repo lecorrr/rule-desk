@@ -13,10 +13,6 @@ step() {
         demo python -m lab.drill "$1" < /dev/null
 }
 
-if [[ -z $(compose ps --quiet desk) ]]; then
-    echo "the lab is not running, start it with: make up" >&2
-    exit 1
-fi
 # Also after a failed step, nothing stays switched off.
 trap 'start fake-atlassian; start desk' EXIT
 
