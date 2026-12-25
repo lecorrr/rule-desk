@@ -16,6 +16,19 @@ from ruledesk.core.text import Blocks
 from ruledesk.errors import RuleDeskError
 
 
+class UnavailableError(RuleDeskError):
+    """An outside system did not answer, or its answer says nothing. Later it may."""
+
+
+class RejectedError(RuleDeskError):
+    """An outside system understood the request and said no. Asking again will not help."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+        """As HTTP says it."""
+
+
 class StaleChangeError(RuleDeskError):
     """Somebody saved the change after it was read. Read it again and start over."""
 
