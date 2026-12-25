@@ -7,8 +7,9 @@ SHELL := /bin/bash
 unexport PYTHONPATH
 
 RUN := uv run --locked
+ONCE := docker compose run --rm --no-TTY
 
-.PHONY: help env databases down clean format lint long test check mutants audit
+.PHONY: help env databases build up status down clean format lint long test check mutants audit
 
 help: ## List the targets
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-11s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -21,11 +22,29 @@ env: ## Write .env, or add to it what is missing
 databases: env ## Oracle with its users and tables: all that the tests need
 	scripts/databases.sh
 
+build: ## The two images
+	docker compose build desk fake-atlassian
+
+up: databases build ## The whole lab: a bank with a month of history, the desk, the fakes
+	docker compose up --detach --wait fake-atlassian
+	$(ONCE) setup
+	$(ONCE) desk rule-desk bootstrap
+	$(ONCE) history
+	docker compose up --detach --wait
+	@echo
+	@echo "Bitbucket   http://$$(docker compose port fake-atlassian 7990)"
+	@echo "Jira        http://$$(docker compose port fake-atlassian 8080)"
+	@echo "Confluence  http://$$(docker compose port fake-atlassian 8090)"
+	@echo "The desk    http://$$(docker compose port desk 8701)/healthz"
+
+status: ## Which rules are in force, and what is on its way
+	@docker compose exec desk rule-desk status
+
 down: ## Stop the lab and keep its data
-	docker compose down
+	docker compose --profile tools down
 
 clean: ## Stop the lab and DELETE its data
-	docker compose down --volumes
+	docker compose --profile tools down --volumes
 
 # --- the code
 

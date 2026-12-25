@@ -1,0 +1,11 @@
+# Only what the image is made of. Everything else, .env above all, stays out of the build.
+*
+!.python-version
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src
+!lab
+lab/state
+**/__pycache__

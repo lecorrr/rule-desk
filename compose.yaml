@@ -1,4 +1,5 @@
-# Oracle for the tests and the lab. Nothing listens beyond this machine.
+# The lab: a bank with a month of history, its two environments, the desk, and fakes of Jira, Bitbucket
+# and Confluence. `make up` starts it in the right order. Nothing listens beyond this machine.
 name: rule-desk
 
 # A small network of its own. With many projects on one machine Docker runs out of the large ones that it
@@ -14,6 +15,65 @@ x-logging: &logging
   options:
     max-size: 10m
     max-file: "3"
+
+x-program: &program
+  image: rule-desk:dev
+  build:
+    context: .
+    target: app
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  mem_limit: 256m
+  logging: *logging
+
+x-lab: &lab
+  <<: *program
+  image: rule-desk-lab:dev
+  build:
+    context: .
+    target: lab
+
+# In a bank the secrets come as files in /run/secrets and not as variables, see the README.
+x-desk-settings: &desk-settings
+  RULE_DESK_PRODUCTION_DSN: oracle:1521/PRODUCTION
+  RULE_DESK_PRODUCTION_PASSWORD: ${DESK_PASSWORD}
+  RULE_DESK_TEST_DSN: oracle:1521/TEST
+  RULE_DESK_TEST_PASSWORD: ${DESK_PASSWORD}
+  RULE_DESK_REGISTRY_DSN: oracle:1521/REGISTRY
+  RULE_DESK_REGISTRY_PASSWORD: ${REGISTRY_PASSWORD}
+  RULE_DESK_JIRA_URL: http://fake-atlassian:8080
+  RULE_DESK_JIRA_PUBLIC_URL: http://127.0.0.1:${JIRA_PORT:-8080}
+  RULE_DESK_JIRA_TOKEN: ${DESK_TOKEN}
+  RULE_DESK_JIRA_SECRET: ${JIRA_SECRET}
+  RULE_DESK_JIRA_PROJECT: RULE
+  RULE_DESK_JIRA_STATUSES: >-
+    {"approval": "Чекає погодження", "approved": "Погоджено", "test": "На тесті",
+    "scheduled": "Чекає вікна", "watch": "Під наглядом", "done": "Завершено",
+    "rolled_back": "Повернуто назад", "aborted": "Зупинено"}
+  RULE_DESK_BITBUCKET_URL: http://fake-atlassian:7990
+  RULE_DESK_BITBUCKET_PUBLIC_URL: http://127.0.0.1:${BITBUCKET_PORT:-7990}
+  RULE_DESK_BITBUCKET_TOKEN: ${DESK_TOKEN}
+  RULE_DESK_BITBUCKET_SECRET: ${BITBUCKET_SECRET}
+  RULE_DESK_BITBUCKET_PROJECT: RULES
+  RULE_DESK_BITBUCKET_REPOSITORY: posting
+  RULE_DESK_CONFLUENCE_URL: http://fake-atlassian:8090
+  RULE_DESK_CONFLUENCE_PUBLIC_URL: http://127.0.0.1:${CONFLUENCE_PORT:-8090}
+  RULE_DESK_CONFLUENCE_TOKEN: ${DESK_TOKEN}
+  RULE_DESK_CONFLUENCE_SPACE: RULES
+  RULE_DESK_CONFLUENCE_HOME_PAGE: Правила автопроведення
+  RULE_DESK_WEBHOOKS_ADDRESS: 0.0.0.0:8700
+  RULE_DESK_OPS_ADDRESS: 0.0.0.0:8701
+
+x-lab-settings: &lab-settings
+  LAB_TOKENS: >-
+    {"rule-desk": "${DESK_TOKEN}", "admin": "${ADMIN_TOKEN}", "i.bondar": "${BONDAR_TOKEN}",
+    "o.koval": "${KOVAL_TOKEN}", "n.shevchuk": "${SHEVCHUK_TOKEN}"}
+  LAB_PRODUCTION_DSN: oracle:1521/PRODUCTION
+  LAB_TEST_DSN: oracle:1521/TEST
+  LAB_BANK_APP_PASSWORD: ${BANK_APP_PASSWORD}
 
 services:
   # One Oracle for the lab, with a database for each part. In a bank these are four servers.
@@ -67,5 +127,104 @@ services:
     mem_limit: 512m
     logging: *logging
 
+  # --- the bank
+
+  # Decides the documents of production. Any number of them can work side by side.
+  engine: &engine
+    <<: *program
+    command: rule-engine
+    scale: 2
+    depends_on: &after-oracle
+      oracle:
+        condition: service_healthy
+    environment: &engine-settings
+      RULE_ENGINE_DATABASE_DSN: oracle:1521/PRODUCTION
+      RULE_ENGINE_DATABASE_PASSWORD: ${ENGINE_PASSWORD}
+      RULE_ENGINE_OPS_ADDRESS: 0.0.0.0:8702
+    healthcheck: &health
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8702/healthz', timeout=5)"]
+      interval: 10s
+      timeout: 6s
+      start_period: 10s
+      start_interval: 1s
+
+  engine-on-test:
+    <<: *engine
+    scale: 1
+    environment:
+      <<: *engine-settings
+      RULE_ENGINE_DATABASE_DSN: oracle:1521/TEST
+
+  # Clients send documents to both environments, and people finish what the rules left to them.
+  clients:
+    <<: *lab
+    command: python -m lab.bank live
+    depends_on: *after-oracle
+    environment:
+      <<: *lab-settings
+      LAB_DOCUMENTS_PER_MINUTE: ${DOCUMENTS_PER_MINUTE:-60}
+
+  # --- the desk and the products around it
+
+  # Jira on 8080, Bitbucket on 7990 and Confluence on 8090.
+  fake-atlassian:
+    <<: *lab
+    environment:
+      <<: *lab-settings
+      LAB_FAKES_ADDRESS: 0.0.0.0
+      LAB_FAKES_STATE: /state/fakes
+      LAB_BITBUCKET_PORT: ${BITBUCKET_PORT:-7990}
+      LAB_JIRA_PORT: ${JIRA_PORT:-8080}
+      LAB_CONFLUENCE_PORT: ${CONFLUENCE_PORT:-8090}
+    ports:
+      - 127.0.0.1:${BITBUCKET_PORT:-7990}:7990
+      - 127.0.0.1:${JIRA_PORT:-8080}:8080
+      - 127.0.0.1:${CONFLUENCE_PORT:-8090}:8090
+    volumes:
+      - fakes-state:/state
+    healthcheck:
+      <<: *health
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/', timeout=5)"]
+
+  desk:
+    <<: *program
+    mem_limit: 768m
+    depends_on:
+      <<: *after-oracle
+      fake-atlassian:
+        condition: service_healthy
+    environment: *desk-settings
+    ports:
+      - 127.0.0.1:${DESK_PORT:-8701}:8701  # /healthz and /metrics
+    healthcheck:
+      <<: *health
+      test: [CMD, python, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8701/healthz', timeout=5)"]
+
+  # --- what runs once, see the Makefile
+
+  setup:
+    <<: *program
+    profiles: [tools]
+    restart: "no"
+    command: rule-desk setup
+    environment:
+      <<: *desk-settings
+      RULE_DESK_WEBHOOKS_URL: http://desk:8700
+      RULE_DESK_ADMIN_JIRA_TOKEN: ${ADMIN_TOKEN}
+      RULE_DESK_ADMIN_BITBUCKET_TOKEN: ${ADMIN_TOKEN}
+
+  history:
+    <<: *lab
+    profiles: [tools]
+    restart: "no"
+    mem_limit: 1g
+    command: python -m lab.bank history
+    environment:
+      <<: *lab-settings
+      LAB_ORACLE_PASSWORD: ${ORACLE_PASSWORD}
+      LAB_HISTORY_DAYS: ${HISTORY_DAYS:-30}
+      LAB_DOCUMENTS_PER_DAY: ${DOCUMENTS_PER_DAY:-6000}
+
 volumes:
   oracle-data:
+  fakes-state:
