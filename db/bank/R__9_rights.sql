@@ -18,3 +18,4 @@ GRANT EXECUTE ON rule_switching TO desk;
 
 GRANT READ, INSERT ON clients TO bank_app;
 GRANT SELECT, INSERT ON documents TO bank_app;
+GRANT EXECUTE ON back_office TO bank_app;

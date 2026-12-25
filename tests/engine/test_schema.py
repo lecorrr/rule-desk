@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
+import oracledb
 import pytest
-from bank import Bank
+from bank import Bank, recent
 from catalog import departures
-from samples import rule, rule_set
+from samples import iban, rule, rule_set
 
+from ruledesk.adapters.oracle import Database, code_of
 from ruledesk.ports import SwitchRejectedError
 
 FIRST = rule_set(rule("first", amount={"at_most": "1.00"}))
@@ -114,6 +117,25 @@ def test_the_adapter_refuses_what_the_driver_would_get_wrong(bank: Bank) -> None
 # --- constraints and rights
 
 
+def _refusal(database: Database, statement: str, **values: Any) -> tuple[int, str]:
+    with pytest.raises(oracledb.DatabaseError) as caught, database.transaction() as cursor:
+        cursor.execute(statement, values)
+    return code_of(caught.value), str(caught.value)
+
+
+@pytest.fixture
+def decided(bank: Bank) -> Bank:
+    """Two documents of one client: the first is posted, the second waits for a person. Then a
+    release with other rules."""
+    rules = rule_set(rule("once", today={"count_at_most": 1}))
+    bank.start(rules)
+    now = bank.environment
+    bank.send([recent(now, amount=500), recent(now, amount=700, payee_iban=iban(2))])
+    bank.engine().run_once()
+    now.roll_out(7, SECOND, rules.digest, "RULE-7")
+    return bank
+
+
 def test_the_tables_keep_to_the_conventions(bank: Bank) -> None:
     assert departures(bank.admin, "BANK") == []
 
@@ -132,3 +154,25 @@ def test_a_session_that_went_silent_ends_after_a_minute(bank: Bank, user: str) -
         name=user,
     )
     assert limits == [("1", "TRUE")]
+
+
+# --- the people
+
+
+def test_a_person_finishes_what_the_rules_left_open(decided: Bank) -> None:
+    ((waiting,),) = decided.query("SELECT id FROM documents WHERE status = 'in_review'")
+    finish = "BEGIN back_office.finish(:id, :status); END;"
+    with decided.app_login.transaction() as cursor:
+        cursor.execute(finish, id=waiting, status="posted")
+    assert decided.query("SELECT COUNT(*) FROM documents WHERE status = 'posted'") == [(2,)]
+    assert (iban(2),) in decided.query("SELECT payee_iban FROM known_payees")
+    assert _refusal(decided.app_login, finish, id=waiting, status="rejected")[0] == 20201
+
+
+def test_a_person_posts_to_a_payee_that_is_known_already(decided: Bank) -> None:
+    decided.send([recent(decided.environment, amount=900)])
+    decided.engine().run_once()
+    number = max(decided.query("SELECT id FROM documents"))[0]
+    with decided.app_login.transaction() as cursor:
+        cursor.callproc("back_office.finish", [number, "posted"])
+    assert decided.query(f"SELECT status FROM documents WHERE id = {number}") == [("posted",)]
