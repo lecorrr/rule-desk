@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import timedelta
 
 import pytest
@@ -11,7 +12,10 @@ from samples import NOON
 from ruledesk.core.change import (
     BEFORE_MERGE,
     UNDER_WAY,
+    ApprovalRequest,
+    DeliveryState,
     Stage,
+    Target,
 )
 from ruledesk.core.text import Bullets, Heading, Link, Table, paragraph
 from ruledesk.ports import Registry, StaleChangeError
@@ -104,3 +108,55 @@ def test_rules_are_kept_once(any_registry: Registry) -> None:
     any_registry.save_rules(NEW)
     any_registry.save_rules(NEW)
     assert any_registry.rules(NEW.digest) == NEW
+
+
+# --- deliveries
+
+
+def test_a_delivery_is_pending_until_the_product_has_the_latest(any_registry: Registry) -> None:
+    saved = any_registry.save(new(), "щось", None)
+    ((delivery),) = any_registry.pending_deliveries(Target.JIRA)
+    assert (delivery.pull_request, delivery.state, delivery.failures) == (7, DeliveryState(), 0)
+    state = DeliveryState(
+        event=3, approval_request=ApprovalRequest(subject=CHECK.subject, entry=40)
+    )
+    any_registry.mark_delivered(7, Target.JIRA, 1, state)
+    assert any_registry.pending_deliveries(Target.JIRA) == []
+    assert any_registry.delivery_state(7, Target.JIRA) == state
+    assert any_registry.delivery_state(7, Target.BITBUCKET) == DeliveryState()
+    assert [d.pull_request for d in any_registry.pending_deliveries(Target.BITBUCKET)] == [7]
+
+    any_registry.save(saved, "щось", None)
+    ((delivery),) = any_registry.pending_deliveries(Target.JIRA)
+    assert delivery.state.event == 3
+    any_registry.mark_delivered(7, Target.JIRA, 2, delivery.state)
+    any_registry.mark_delivered(7, Target.JIRA, 1, DeliveryState())  # a late answer changes nothing
+    assert any_registry.pending_deliveries(Target.JIRA) == []
+    assert any_registry.delivery_state(7, Target.JIRA).event == 3
+
+
+def test_a_failed_delivery_waits_before_the_next_try(any_registry: Registry) -> None:
+    any_registry.save(new(), "щось", None)
+    any_registry.save(new(pull_request=8), "щось", None)
+    any_registry.mark_failed(7, Target.JIRA, "немає відповіді " * 100, wait_seconds=3600)
+    any_registry.mark_failed(8, Target.JIRA, "немає відповіді", wait_seconds=0)
+    time.sleep(0.01)
+    pending = any_registry.pending_deliveries(Target.JIRA)
+    assert [(delivery.pull_request, delivery.failures) for delivery in pending] == [(8, 1)]
+
+
+def test_nothing_was_delivered_about_an_unknown_change(any_registry: Registry) -> None:
+    assert any_registry.delivery_state(99, Target.JIRA) == DeliveryState()
+
+
+# --- one desk
+
+
+def test_only_one_desk_works(any_registry: Registry) -> None:
+    with any_registry.desk_lock() as mine:
+        assert mine is not None
+        mine.check()
+        with any_registry.desk_lock() as theirs:
+            assert theirs is None
+    with any_registry.desk_lock() as again:
+        assert again is not None

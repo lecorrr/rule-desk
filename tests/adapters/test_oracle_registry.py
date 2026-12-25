@@ -11,6 +11,32 @@ from ruledesk.adapters.oracle import Database, code_of
 from ruledesk.adapters.registry import OracleRegistry
 from ruledesk.core.change import Stage
 
+# --- one desk
+
+
+def test_a_desk_that_lost_its_session_finds_out(registry: OracleRegistry, admin: Database) -> None:
+    def killed() -> None:
+        with registry.desk_lock() as mine:
+            assert mine is not None
+            with admin.transaction() as cursor:
+                cursor.execute(
+                    """
+                    SELECT s.sid || ',' || s.serial#
+                    FROM v$session s
+                    JOIN v$lock l ON l.sid = s.sid
+                    WHERE s.username = 'REGISTRY_APP' AND l.type = 'UL'
+                    """
+                )
+                (session,) = cursor.fetchone()
+                cursor.execute(f"ALTER SYSTEM KILL SESSION '{session}' IMMEDIATE")
+            mine.check()
+
+    with pytest.raises(oracledb.Error):
+        killed()
+    with registry.desk_lock() as another:
+        assert another is not None
+
+
 # --- what the database refuses
 
 

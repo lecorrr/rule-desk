@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 from samples import NOON
 
@@ -19,7 +21,7 @@ from ruledesk.core.model import Action, Document, Facts, RuleSet, read_content
 from ruledesk.core.replay import Comparison, PastDecision, compare
 from ruledesk.core.text import Blocks
 from ruledesk.engine.batch import Waiting, Work, decide
-from ruledesk.ports import Event, Replay, Span, StaleChangeError, SwitchRejectedError
+from ruledesk.ports import Delivery, Event, Replay, Span, StaleChangeError, SwitchRejectedError
 
 
 @dataclass(slots=True)
@@ -242,3 +244,44 @@ class InMemoryRegistry:
 
     def events(self, pull_request: int, after: int) -> list[Event]:
         return [event for event in self._events[pull_request] if event.id > after]
+
+    def delivery_state(self, pull_request: int, target: Target) -> DeliveryState:
+        return self._deliveries.get((pull_request, target), _Row()).state
+
+    def pending_deliveries(self, target: Target) -> list[Delivery]:
+        found = [
+            (row.not_before or datetime.min.replace(tzinfo=UTC), number, row)
+            for (number, to), row in self._deliveries.items()
+            if to is target and row.revision < self._changes[number].revision
+            if row.not_before is None or row.not_before <= self._clock.at
+        ]
+        found.sort(key=lambda one: one[:2])
+        return [Delivery(number, row.state, row.failures) for _, number, row in found]
+
+    def mark_delivered(
+        self, pull_request: int, target: Target, revision: int, state: DeliveryState
+    ) -> None:
+        if self._deliveries[pull_request, target].revision <= revision:
+            state = DeliveryState.model_validate_json(state.model_dump_json())
+            self._deliveries[pull_request, target] = _Row(revision, state)
+
+    def mark_failed(self, pull_request: int, target: Target, error: str, wait_seconds: int) -> None:
+        row = self._deliveries[pull_request, target]
+        not_before = self._clock.at + timedelta(seconds=wait_seconds)
+        self._deliveries[pull_request, target] = replace(
+            row, failures=row.failures + 1, not_before=not_before
+        )
+
+    @contextmanager
+    def desk_lock(self) -> Iterator[Any]:
+        if self._is_locked:
+            yield None
+            return
+        self._is_locked = True
+        try:
+            yield self
+        finally:
+            self._is_locked = False
+
+    def check(self) -> None:
+        """The lock of a registry in memory is never lost."""

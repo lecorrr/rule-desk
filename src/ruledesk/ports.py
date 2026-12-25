@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
 
-from ruledesk.core.change import Change, Rollout, Stage
+from ruledesk.core.change import Change, DeliveryState, Rollout, Stage, Target
 from ruledesk.core.flow import InForce
 from ruledesk.core.model import RuleSet
 from ruledesk.core.replay import Comparison
@@ -100,6 +101,15 @@ class Event:
     """What the desk writes in the issue about it."""
 
 
+@dataclass(frozen=True, slots=True)
+class Delivery:
+    """An update that a product has not got yet."""
+
+    pull_request: int
+    state: DeliveryState
+    failures: int
+
+
 class Registry(Protocol):
     def change(self, pull_request: int) -> Change | None: ...
 
@@ -118,3 +128,24 @@ class Registry(Protocol):
     def rules(self, digest: str) -> RuleSet | None: ...
 
     def events(self, pull_request: int, after: int) -> list[Event]: ...
+
+    def delivery_state(self, pull_request: int, target: Target) -> DeliveryState: ...
+
+    def pending_deliveries(self, target: Target) -> list[Delivery]:
+        """What the product has to get now. The longest waiting come first."""
+
+    def mark_delivered(
+        self, pull_request: int, target: Target, revision: int, state: DeliveryState
+    ) -> None: ...
+
+    def mark_failed(
+        self, pull_request: int, target: Target, error: str, wait_seconds: int
+    ) -> None: ...
+
+    def desk_lock(self) -> AbstractContextManager[DeskLock | None]:
+        """The right to be the one desk that works. None: another desk has it."""
+
+
+class DeskLock(Protocol):
+    def check(self) -> None:
+        """Raises when the lock is lost."""
