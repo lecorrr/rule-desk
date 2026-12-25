@@ -212,6 +212,8 @@ Trust ends where data comes in: from the repository (rules, lists, cases, policy
 | A stranger sends webhooks | HMAC over the body, compared in constant time; at most 1 MB and 10 s. A webhook can only make the desk look | `test_serving.py` |
 | Somebody holds many connections open | The desk takes 100 and sends the others away, and works without webhooks too. The port speaks plain HTTP and belongs behind a reverse proxy with TLS | `test_serving.py` |
 | A rule file that ruins the parser | Only text, lists and mappings: no tags, anchors or aliases, 12 levels at most, 2 million characters at most | `core/test_reading.py` |
+| An issue or a comment with the desk's own mark, so that an incident is never opened | Only what the desk's own account has written counts | `contract/test_jira.py`, `contract/test_bitbucket.py` |
+| An approved pull request that is redirected to another branch before the merge | Only a merge into the main branch becomes a release | `desk/test_before_the_merge.py` |
 | A title full of markup in a comment or a page | Text becomes blocks, and each adapter escapes for its own product | `adapters/test_markup.py` |
 | A change that no month of history shows | The largest payment that could pass without a person is computed from the rules, and has a threshold | `core/test_lint.py`, `core/test_policy.py` |
 | Many small payments, each under its limit | Daily limits are counted while the client's row is locked | `engine/test_engine.py` |

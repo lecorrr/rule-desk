@@ -18,7 +18,10 @@ STATUSES = (
 )
 ISSUE_TYPES = ("Зміна", "Інцидент")
 
-_SEARCH = re.compile(r'project = "(?P<project>[^"]+)" AND labels = "(?P<label>[^"]+)"')
+_SEARCH = re.compile(
+    r'project = "(?P<project>[^"]+)" AND labels = "(?P<label>[^"]+)"'
+    r"(?P<own> AND creator = currentUser\(\))?"
+)
 _LONGEST_TEXT = 32_767
 
 
@@ -61,6 +64,7 @@ class Jira(Product):
         self.route("GET", f"{issue}/comment", self._list_comments)
         self.route("POST", f"{issue}/comment", self._add_comment)
         self.route("GET", "/rest/api/2/search", self._search)
+        self.route("GET", "/rest/api/2/myself", lambda request: self._user_json(request.user))
         self.route("GET", f"/rest/api/2/project/{project}/statuses", lambda _: _WORKFLOWS)
         webhooks = "/rest/jira-webhook/1.0/webhooks"
         self.route_for_admin("GET", webhooks, self._list_webhooks)
@@ -190,13 +194,18 @@ class Jira(Product):
     # --- everything else
 
     def _search(self, request: Request) -> Any:
-        """The one search that the desk makes."""
+        """The searches that the desk and the people of the lab make."""
         wanted = _SEARCH.fullmatch(request.query["jql"])
         if wanted is None:
             raise ApiError(400, "Error in the JQL Query: the fake knows only one shape")
         if wanted["project"] != self.project:
             raise ApiError(400, "The value does not exist for the field 'project'.")
-        found = [issue for issue in self.issues.values() if wanted["label"] in issue.labels]
+        found = [
+            issue
+            for issue in self.issues.values()
+            if wanted["label"] in issue.labels
+            and (not wanted["own"] or issue.author == request.user)
+        ]
         found.reverse()
         limit = int(request.query.get("maxResults", 50))
         shown = [{"id": str(issue.id), "key": issue.key} for issue in found[:limit]]

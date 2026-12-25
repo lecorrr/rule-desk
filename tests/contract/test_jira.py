@@ -105,3 +105,18 @@ def test_an_incident_is_reported_once(world: World, name: str) -> None:
         world.workspace.incident_type,
     )
     assert jira.report_incident(*about) == first
+
+
+def test_a_mark_that_somebody_else_wrote_does_not_count(world: World, name: str) -> None:
+    """Everybody can see how the desk marks what it writes."""
+    author, jira = world.person(AUTHOR), world.jira
+    mark = f"rule-desk-{name}"
+    key = author.open_issue(name, labels=(mark,))
+    copy = {"body": f"{{anchor:{mark}}}усе гаразд"}
+    world.rest("Jira", AUTHOR).call("POST", f"/rest/api/2/issue/{key}/comment", copy)
+    for _ in range(2):
+        jira.comment(key, (paragraph("Повернуто назад"),), mark)
+    assert len(author.comments_on(key)) == 2
+    first = jira.report_incident("Про щось", name, (paragraph("Чому"),), mark)
+    assert first != key
+    assert jira.report_incident("Про щось", name, (paragraph("Чому"),), mark) == first

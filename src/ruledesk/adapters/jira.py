@@ -47,6 +47,7 @@ class Jira:
     def __init__(self, rest: Rest, project: Project) -> None:
         self._rest = rest
         self._project = project
+        self._own_name = ""
 
     # --- reading
 
@@ -103,8 +104,14 @@ class Jira:
         where = f"{_API}/issue/{quote(key, safe='')}/comment"
         anchor = f"{{anchor:{mark}}}"  # nobody sees it, and a comment has nothing else for this
         latest = self._rest.get(where, orderBy="-created", maxResults=_LATEST_COMMENTS)
-        if not any(anchor in comment["body"] for comment in latest["comments"]):
+        ours = (one["body"] for one in latest["comments"] if self._is_own(one.get("author")))
+        if not any(anchor in body for body in ours):
             self._rest.call("POST", where, {"body": f"{anchor}{wiki_markup(blocks)}"})
+
+    def _is_own(self, author: Any) -> bool:
+        """Anybody who can comment can write a mark, and could keep the desk silent that way."""
+        self._own_name = self._own_name or str(self._rest.get(f"{_API}/myself")["name"])
+        return author is not None and author["name"] == self._own_name
 
     def move(self, key: str, stage: Stage) -> None:
         wanted = self._project.statuses.get(stage)
@@ -123,7 +130,8 @@ class Jira:
         self._rest.call("POST", f"{where}/transitions", {"transition": {"id": way}})
 
     def report_incident(self, about: str, title: str, blocks: Blocks, mark: str) -> str:
-        jql = f'project = "{self._project.key}" AND labels = "{mark}"'
+        """An issue with the mark that somebody else has made is not the incident."""
+        jql = f'project = "{self._project.key}" AND labels = "{mark}" AND creator = currentUser()'
         found = self._rest.get(f"{_API}/search", jql=jql, fields="key", maxResults=1)["issues"]
         if found:
             return str(found[0]["key"])
