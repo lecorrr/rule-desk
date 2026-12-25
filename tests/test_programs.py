@@ -6,26 +6,104 @@ change that goes through both is played by the lab.
 
 from __future__ import annotations
 
+import json
+import re
+import signal
 import subprocess
 import sys
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from importlib.metadata import version
 from pathlib import Path
+from time import monotonic, sleep
+from typing import Any
 
+import httpx
 import pytest
+from bank import Bank, recent
+from changes import NEW
 from samples import iban, repository
 
+from ruledesk.adapters.oracle import Login
 from ruledesk.cli import main
+from ruledesk.engine_program import main as engine_main
 
 BIN = Path(sys.executable).parent
 LAB_RULES = Path(__file__).parents[1] / "lab" / "rules"
 
 
-@pytest.mark.parametrize("name", ["rule-desk"])
+def until[T](look: Callable[[], T | None], seconds: float = 20) -> T:
+    end = monotonic() + seconds
+    while monotonic() < end:
+        if found := look():
+            return found
+        sleep(0.05)
+    raise TimeoutError(f"nothing within {seconds} s")
+
+
+class Program:
+    def __init__(self, process: subprocess.Popen[bytes], output: Path) -> None:
+        self.process = process
+        self._output = output
+
+    def log(self) -> list[dict[str, Any]]:
+        lines = self._output.read_text(encoding="utf-8").splitlines(keepends=True)
+        return [json.loads(line) for line in lines if line.endswith("\n")]
+
+    def address(self, name: str) -> str:
+        """Where it listens. It logs that itself, because the system chose the port."""
+
+        def look() -> str | None:
+            lines = (re.search(rf"^{name} at (http://\S+)", one["message"]) for one in self.log())
+            return next((found[1] for found in lines if found), None)
+
+        return until(look)
+
+    def stop(self) -> int:
+        self.process.send_signal(signal.SIGTERM)
+        return self.process.wait(20)
+
+
+@contextmanager
+def started(folder: Path, *command: str) -> Iterator[Program]:
+    output = folder / "log"
+    with output.open("wb") as log:
+        process = subprocess.Popen(  # noqa: S603 - the programs of this project
+            [BIN / command[0], *command[1:]], stdout=log, stderr=log
+        )
+    try:
+        yield Program(process, output)
+    finally:
+        process.kill()
+        process.wait()
+
+
+@pytest.mark.parametrize("name", ["rule-desk", "rule-engine"])
 def test_a_program_knows_its_version(name: str) -> None:
     answer = subprocess.run(  # noqa: S603 - the programs of this project
         [BIN / name, "--version"], capture_output=True, text=True, check=True
     )
     assert answer.stdout == f"{name} {version('rule-desk')}\n"
+
+
+# --- the programs that run on and on
+
+
+def test_the_engine_decides_until_a_signal_stops_it(
+    bank: Bank, logins: Mapping[str, Login], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("RULE_ENGINE_DATABASE_DSN", logins["engine"].dsn)
+    monkeypatch.setenv("RULE_ENGINE_DATABASE_PASSWORD", logins["engine"].password)
+    monkeypatch.setenv("RULE_ENGINE_OPS_ADDRESS", "127.0.0.1:0")
+    bank.start(NEW)
+    with started(tmp_path, "rule-engine") as engine:
+        (number,) = bank.send([recent(bank.environment)])
+        until(lambda: bank.environment.decided(number))
+        ops = engine.address("ops")
+        assert httpx.get(f"{ops}/healthz").json() == {"problems": []}
+        assert 'rule_engine_decisions_total{action="post"} 1.0' in httpx.get(f"{ops}/metrics").text
+        assert engine.log()[0]["message"] == f"rule-engine {version('rule-desk')}"
+        assert engine.stop() == 0
 
 
 # --- questions
@@ -58,3 +136,11 @@ def test_check_needs_nothing_but_the_files(
 def test_the_rules_of_the_lab_are_in_order(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["check", str(LAB_RULES)]) == 0
     assert capsys.readouterr().out == "Помилок немає.\n"
+
+
+# --- when something is wrong
+
+
+def test_the_engine_names_a_setting_that_is_missing(capsys: pytest.CaptureFixture[str]) -> None:
+    assert engine_main([]) == 2
+    assert "rule-engine: RULE_ENGINE_DATABASE: Field required" in capsys.readouterr().err

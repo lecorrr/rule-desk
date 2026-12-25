@@ -90,6 +90,16 @@ def bank(_bank_users: Bank) -> Bank:
     return _bank_users
 
 
+@pytest.fixture(scope="session")
+def logins(admin: Database) -> dict[str, Login]:
+    """How the programs log in, for tests that start them."""
+    return {
+        "desk": _login("desk", "BANK"),
+        "engine": _login("engine", "BANK"),
+        "registry": _login("registry_app", "REGISTRY"),
+    }
+
+
 @pytest.fixture
 def name() -> str:
     """Something that no other test uses."""

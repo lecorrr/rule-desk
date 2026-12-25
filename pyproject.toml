@@ -20,6 +20,7 @@ dependencies = [
 
 [project.scripts]
 rule-desk = "ruledesk.cli:main"
+rule-engine = "ruledesk.engine_program:main"
 
 [build-system]
 requires = ["hatchling>=1.27"]
@@ -108,7 +109,7 @@ name = "Each layer uses only those below it, and the engine and the desk do not 
 type = "layers"
 layers = [
     "lab",
-    "ruledesk.cli",
+    "ruledesk.cli | ruledesk.engine_program",
     "ruledesk.settings",
     "ruledesk.serving | ruledesk.logs",
     "ruledesk.desk | ruledesk.engine",
