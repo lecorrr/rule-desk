@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from itertools import groupby
 
 from pydantic import BaseModel, ConfigDict
@@ -23,6 +23,7 @@ from ruledesk.core.deciding import Case, Decider, Posted
 from ruledesk.core.model import Action, Decision
 
 EXAMPLES = 10
+_HOUR = timedelta(hours=1)
 _STRICTNESS = {action: level for level, action in enumerate(Action)}
 
 
@@ -280,3 +281,19 @@ def combined(parts: Iterable[Comparison]) -> Comparison:
         hours=tuple(hours[start] for start in sorted(hours)),
         examples=_largest(e for part in parts for e in part.examples),
     )
+
+
+def worst_stretch(by_hour: Mapping[datetime, Tally], hours: int) -> Tally:
+    """The most that `hours` hours in a row ever held, the count and the amount each on its own."""
+    if not by_hour:
+        return Tally()
+    most_count = most_amount = count = amount = 0
+    at, last = min(by_hour), max(by_hour)
+    while at <= last:
+        coming = by_hour.get(at, Tally())
+        leaving = by_hour.get(at - hours * _HOUR, Tally())
+        count += coming.count - leaving.count
+        amount += coming.amount - leaving.amount
+        most_count, most_amount = max(most_count, count), max(most_amount, amount)
+        at += _HOUR
+    return Tally(count=most_count, amount=most_amount)

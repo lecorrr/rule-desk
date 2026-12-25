@@ -3,6 +3,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from hypothesis import given
+from hypothesis import strategies as st
 from samples import NOON, RULE_SETS, case, case_lists, iban, rule, rule_set
 
 from ruledesk.core.deciding import Case, Decider, Posted
@@ -15,6 +16,7 @@ from ruledesk.core.replay import (
     combined,
     compare,
     masked,
+    worst_stretch,
 )
 
 HOUR = timedelta(hours=1)
@@ -187,3 +189,20 @@ def test_a_comparison_survives_storage() -> None:
     cases = [case(id=i, amount=100_000 * i) for i in range(1, 7)]
     result = compare(decided(SMALL_ONLY, cases), {1: SMALL_ONLY}, SMALL_ONLY, LARGER)
     assert Comparison.model_validate_json(result.model_dump_json()) == result
+
+
+@given(
+    st.dictionaries(
+        st.integers(0, 40), st.builds(Tally, count=st.integers(0, 9), amount=st.integers(0, 99))
+    ),
+    st.integers(1, 50),
+)
+def test_no_stretch_is_worse_than_the_worst_one(tallies: dict[int, Tally], hours: int) -> None:
+    by_hour = {NOON + at * HOUR: tally for at, tally in tallies.items()}
+    stretches = [
+        [tallies.get(at, Tally()) for at in range(start, start + hours)] for start in range(-50, 41)
+    ]
+    assert worst_stretch(by_hour, hours) == Tally(
+        count=max(sum(t.count for t in stretch) for stretch in stretches),
+        amount=max(sum(t.amount for t in stretch) for stretch in stretches),
+    )
