@@ -205,6 +205,13 @@ CASES = st.builds(
 )
 
 
+@st.composite
+def case_lists(draw: st.DrawFn, max_size: int = 12) -> list[Case]:
+    """Cases with ids of their own, as documents have them."""
+    drawn = draw(st.lists(CASES, max_size=max_size))
+    return [Case(replace(c.document, id=number), c.facts) for number, c in enumerate(drawn)]
+
+
 POSTED = st.builds(Posted, st.sampled_from((0, *_AMOUNTS)), st.integers(0, 4))
 
 
