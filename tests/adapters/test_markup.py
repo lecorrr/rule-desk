@@ -15,6 +15,7 @@ from markdown_it import MarkdownIt
 from ruledesk.adapters.bitbucket import markdown
 from ruledesk.adapters.confluence import storage_format
 from ruledesk.adapters.jira import wiki_markup
+from ruledesk.adapters.terminal import plain, visible
 from ruledesk.core.text import Blocks, Bullets, Heading, Link, Table, one_line, paragraph
 
 # Letters, everything that means something to one of the products, and ends of lines.
@@ -106,3 +107,26 @@ def test_jira_gets_no_markup_out_of_a_text(text: str) -> None:
 )
 def test_the_shape_of_wiki_markup(blocks: Blocks, expected: str) -> None:
     assert wiki_markup(blocks) == expected
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        "\x1b[2A\x1b[2KПроведено людиною",  # two lines up, and over what stands there
+        "\r\x9b2KПроведено людиною",
+        "а\nПравило night: так",
+        "а\u2028б",
+        "\u202eкидуш",  # turns the rest of the line around
+    ],
+)
+def test_nobody_writes_to_the_terminal_of_who_reads(hostile: str) -> None:
+    text = plain(everywhere(hostile))
+    assert "\ufffd" in text
+    expected = plain(everywhere("а" * len(hostile))).count("\n")
+    assert text.count("\n") == expected, "and starts no line"
+    assert all(one.isprintable() for one in text.split("\n"))
+
+
+@pytest.mark.parametrize("text", ["Оплата за «оренду», 100\u00a0000.00 грн", "йї'’№"])
+def test_a_terminal_shows_ordinary_text_as_it_is(text: str) -> None:
+    assert visible(text) == text

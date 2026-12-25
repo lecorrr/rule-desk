@@ -13,7 +13,7 @@ import oracledb
 
 from ruledesk import __version__, logs, wiring
 from ruledesk.adapters.administration import State
-from ruledesk.adapters.terminal import plain
+from ruledesk.adapters.terminal import plain, visible
 from ruledesk.core import answers, messages
 from ruledesk.core.change import BEFORE_MERGE, UNDER_WAY
 from ruledesk.core.inspecting import inspect, is_ours
@@ -167,9 +167,9 @@ def _check(args: Namespace) -> int:
     files = _files_in(args.folder)
     found = inspect(files, files)
     for problem in found.problems:
-        _print(f"{problem}")
+        _print(visible(f"{problem}"))
     for remark in found.remarks:
-        _print(f"{remark} (зауваження)")
+        _print(visible(f"{remark} (зауваження)"))
     if not found.problems:
         _print("Помилок немає.")
     return 1 if found.problems else 0
@@ -194,7 +194,7 @@ def _roll_back(args: Namespace) -> int:
     with wiring.environment(settings.production.login) as production:
         in_force = operating.release_to_roll_back(production)
         since = messages.moment(in_force.since)
-        _print(f"У проді діє реліз №{in_force.release} з {since}: {in_force.reason}")
+        _print(visible(f"У проді діє реліз №{in_force.release} з {since}: {in_force.reason}"))
         _print(f"До нього діяли правила {str(in_force.previous)[:12]}, їх і буде повернуто.")
         if not args.yes and not _confirmed("Повернути? так / ні: "):
             _print("Нічого не змінено.")
@@ -215,7 +215,7 @@ def _abort(args: Namespace) -> int:
     settings = load(DeskSettings, allowed=SetupSettings)
     with wiring.registry(settings) as registry:
         change = operating.abort(registry, settings.addresses, args.pull_request, args.why)
-    _print(f"№{change.pull_request}: {messages.status_line(change)}")
+    _print(visible(f"№{change.pull_request}: {messages.status_line(change)}"))
     return 0
 
 
