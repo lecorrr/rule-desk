@@ -273,6 +273,8 @@ def test_after_a_switch_nobody_uses_the_old_rules(bank: Bank) -> None:
 )
 def test_the_indexes_serve_their_queries(bank: Bank, index: str, statement: str) -> None:
     with bank.admin.transaction() as cursor:
+        # Oracle counts the rows of its tables at night, and these are empty then.
+        cursor.execute("BEGIN dbms_stats.delete_schema_stats('BANK'); END;")
         cursor.execute(f"EXPLAIN PLAN FOR {statement}")
         cursor.execute("SELECT plan_table_output FROM TABLE(DBMS_XPLAN.DISPLAY(format => 'BASIC'))")
         plan = "\n".join(line for (line,) in cursor)
