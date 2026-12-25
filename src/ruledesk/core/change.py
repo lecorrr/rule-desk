@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from ruledesk.core.policy import Impact, Policy
 from ruledesk.core.reading import Problem
@@ -65,6 +65,9 @@ class Check(_Record):
     policy: Policy | None = None
     """The policy on the main branch, which this change has to follow to the end."""
     checked_at: datetime
+    spent_approval: int | None = Field(default=None, exclude_if=lambda entry: entry is None)
+    """The officer's approval of the same content, by its number in the history of the issue, that
+    was given to an older forecast. Only a later one counts."""
 
     @property
     def passed(self) -> bool:

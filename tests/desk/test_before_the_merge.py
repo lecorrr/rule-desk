@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import httpx
 import pytest
 from harness import Harness, new_harness, rules
@@ -461,3 +463,26 @@ def test_the_daily_limit_of_a_client_needs_the_risk_officer(harness: Harness) ->
     (reason,) = check.why_high
     assert "провести без людини скільки завгодно на день" in reason
     assert "погодження ризик-офіцера в Jira" in harness.change(number).waiting_for
+
+
+def test_an_old_forecast_is_made_again_and_approved_again(harness: Harness) -> None:
+    number = harness.propose(repository(HIGH))
+    harness.run()
+    harness.approve(number)
+    harness.approve_risk(number)
+    harness.run()
+    first = harness.change(number).check
+    assert first is not None
+    assert harness.stage(number) is Stage.APPROVED
+
+    harness.clock.forward(days=7)
+    harness.run()
+    second = harness.change(number)
+    assert second.check is not None
+    assert second.check.subject == first.subject
+    assert second.check.checked_at >= first.checked_at + timedelta(days=7)
+    assert second.waiting_for == ("погодження ризик-офіцера в Jira",)
+    assert harness.issue(number).status == WAITING
+    harness.approve_risk(number)
+    harness.run()
+    assert harness.stage(number) is Stage.APPROVED

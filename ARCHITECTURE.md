@@ -94,7 +94,7 @@ They share the core, and nothing else. The engine does not know that the desk ex
 | Stage | What happens | It moves on when |
 |---|---|---|
 | `checking` | The rules at the head of the pull request are read, linted, tried on the example cases, and replayed on 30 days of history | the check is posted to Bitbucket and Jira |
-| `approval` | A second engineer reviews. If the change has a high impact, a risk officer approves in Jira | everybody the policy asks for has approved exactly this content |
+| `approval` | A second engineer reviews. If the change has a high impact, a risk officer approves in Jira | everybody the policy asks for has approved exactly this content. After seven days the check is made again, and the officer is asked again |
 | `approved` | Bitbucket's required builds turn green | a person merges |
 | `test` | The release is in force on test | enough documents were decided there exactly as a replay decides them |
 | `scheduled` | It waits for a window, for the end of a freeze, or for the release before it | the window opens |

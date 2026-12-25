@@ -1,11 +1,12 @@
 """The next step of a change until its merge has become a release."""
 
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 from flows import CHECK, SUBJECT, change
 from pydantic import ValidationError
-from samples import FILES, POLICY
+from samples import FILES, NOON, POLICY
 
 from ruledesk.core.change import (
     Approval,
@@ -21,6 +22,7 @@ from ruledesk.core.flow import (
     IssueApproval,
     MakeRelease,
     MoveTo,
+    Production,
     PullRequest,
     RunCheck,
     Step,
@@ -44,6 +46,7 @@ OPEN = PullRequest(
     merge_commit=None,
     approved_by=frozenset(),
 )
+IN_PRODUCTION = Production(base="old", now=NOON)
 REVIEWED = replace(OPEN, approved_by=frozenset({"o.koval"}))
 MERGED = replace(REVIEWED, is_open=False, merge_commit="merge")
 ISSUE = Issue("RULE-7", is_emergency=False, approval=None)
@@ -66,7 +69,7 @@ def step(
     request: ApprovalRequest | None = REQUEST,
     stage: Stage = Stage.CHECKING,
 ) -> Step:
-    return review(change(stage, check=check), pull_request, issue, "old", request)
+    return review(change(stage, check=check), pull_request, issue, IN_PRODUCTION, request)
 
 
 # --- before the merge
@@ -101,7 +104,7 @@ def test_the_title_says_which_issue_it_is(title: str, key: str | None) -> None:
 def test_a_check_is_repeated_when_its_subject_changes(
     pull_request: PullRequest, issue: Issue | None, base: str
 ) -> None:
-    found = review(change(), pull_request, issue, base, REQUEST)
+    found = review(change(), pull_request, issue, Production(base, NOON), REQUEST)
     assert found == RunCheck(
         Subject(
             issue=issue.key if issue else None,
@@ -222,8 +225,41 @@ def test_a_pull_request_that_is_gone_is_the_end() -> None:
     for elsewhere in (replace(OPEN, goes_to_main=False), replace(MERGED, goes_to_main=False)):
         found = step(elsewhere, stage=Stage.APPROVED)
         assert found == MoveTo(Stage.DECLINED, ("пул-реквест іде не в основну гілку",))
-    deleted = review(change(Stage.APPROVAL), None, None, "old", None)
+    deleted = review(change(Stage.APPROVAL), None, None, IN_PRODUCTION, None)
     assert deleted == MoveTo(Stage.DECLINED, ("пул-реквест видалено",))
+
+
+# --- a check gets old
+
+
+def aged(days: float, pull_request: PullRequest, check: Check, issue: Issue = ISSUE) -> Step:
+    production = replace(IN_PRODUCTION, now=NOON + timedelta(days=days))
+    known = change(Stage.APPROVED, check=check)
+    return review(known, pull_request, issue, production, REQUEST)
+
+
+def test_a_check_is_repeated_after_a_week() -> None:
+    assert aged(6.99, REVIEWED, CHECK) == MoveTo(Stage.APPROVED, ("злиття пул-реквесту",), (KOVAL,))
+    assert aged(7, REVIEWED, CHECK) == RunCheck(SUBJECT)
+    assert aged(7, REVIEWED, HIGH, approved_in_jira(entry=41)) == RunCheck(SUBJECT, 41)
+
+
+def test_the_officer_approves_the_new_forecast() -> None:
+    """The same rules, and other figures than the ones they have approved."""
+    repeated = HIGH.updated(spent_approval=41)
+    assert step(REVIEWED, repeated, approved_in_jira(entry=41)) == MoveTo(
+        Stage.APPROVAL, (OFFICER_MISSING,), (KOVAL,)
+    )
+    assert step(REVIEWED, repeated, approved_in_jira(entry=42)) == MoveTo(
+        Stage.APPROVED, ("злиття пул-реквесту",), (OFFICER, KOVAL)
+    )
+
+
+def test_a_merge_with_an_old_forecast_does_not_reach_the_bank() -> None:
+    """A day more than before the merge: the desk may not have been there to repeat the check."""
+    assert aged(7.99, MERGED, CHECK) == MakeRelease("merge", (KOVAL,))
+    old = "прогноз застарів, потрібен новий пул-реквест"
+    assert aged(8, MERGED, CHECK) == MoveTo(Stage.ABORTED, (old,))
 
 
 # --- the merge

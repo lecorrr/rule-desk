@@ -11,6 +11,7 @@ from ruledesk.core.flow import (
     Issue,
     MakeRelease,
     MoveTo,
+    Production,
     PullRequest,
     RunCheck,
     expected_base,
@@ -64,15 +65,15 @@ class Reviewer:
 
     def _step(self, change: Change, pull_request: PullRequest | None) -> None:
         issue = self._issue(change, pull_request)
-        base = self._base()
+        production = self._now_in_production()
         request = self._registry.delivery_state(change.pull_request, Target.JIRA).approval_request
         now = _now(pull_request, issue)
-        step = review(change, pull_request, issue, base, request)
+        step = review(change, pull_request, issue, production, request)
         if isinstance(step, RunCheck):
             change = self._records.move(change, BEING_CHECKED, check=None, approvals=(), **now)
             check = self._checker.check(change, step.subject)
-            change = change.updated(check=check)
-            step = review(change, pull_request, issue, base, request)
+            change = change.updated(check=check.updated(spent_approval=step.spent_approval))
+            step = review(change, pull_request, issue, production, request)
         match step:
             case MoveTo():
                 self._records.move(change, step, approvals=step.approvals, **now)
@@ -88,11 +89,12 @@ class Reviewer:
             return None
         return self._tracker.issue(key)
 
-    def _base(self) -> str:
+    def _now_in_production(self) -> Production:
         in_force = self._production.in_force()
         if in_force is None:
             raise LookupError("production has no rules in force")
-        return expected_base(self._registry.changes(UNDER_WAY), in_force.digest)
+        base = expected_base(self._registry.changes(UNDER_WAY), in_force.digest)
+        return Production(base, self._production.now())
 
     def _release(self, change: Change, step: MakeRelease, now: dict[str, Any]) -> None:
         if change.check is None:

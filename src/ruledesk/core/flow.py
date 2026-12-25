@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ruledesk.core.change import (
     BEFORE_MERGE,
@@ -90,6 +90,7 @@ class InForce:
 @dataclass(frozen=True, slots=True)
 class RunCheck:
     subject: Subject
+    spent_approval: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,11 +162,26 @@ def expected_base(changes: Iterable[Change], in_force: str) -> str:
     return max(coming, key=lambda release: release.number).digest if coming else in_force
 
 
+CHECK_LASTS = timedelta(days=7)
+"""Clients change, and a forecast from an old month says little about the next days."""
+_AND_AT_THE_MERGE = CHECK_LASTS + timedelta(days=1)
+"""The desk may have been down when the check got too old, and nobody could see that it was."""
+
+
+@dataclass(frozen=True, slots=True)
+class Production:
+    """What a check depends on."""
+
+    base: str
+    """The rules that will be in force right before the next release."""
+    now: datetime
+
+
 def review(
     change: Change,
     pull_request: PullRequest | None,
     issue: Issue | None,
-    base: str,
+    production: Production,
     request: ApprovalRequest | None,
 ) -> Step:
     """The next step of a change that has no release yet. Without a pull request: it was deleted."""
@@ -173,20 +189,34 @@ def review(
         return MoveTo(Stage.DECLINED, ("пул-реквест видалено",))
     if not pull_request.goes_to_main:
         return MoveTo(Stage.DECLINED, ("пул-реквест іде не в основну гілку",))
-    if not pull_request.is_open and pull_request.merge_commit is None:
-        return MoveTo(Stage.DECLINED, ("пул-реквест відхилено",))
     if pull_request.is_open:
-        subject = Subject(
-            issue=issue.key if issue else None,
-            commit=pull_request.head,
-            main=pull_request.main,
-            base=base,
-            is_emergency=issue is not None and issue.is_emergency,
-        )
-        if change.check is None or change.check.subject != subject:
-            return RunCheck(subject)
-        return _approve(change.check, pull_request, issue, request)
-    return _merged(change, pull_request, issue, request)
+        return _open(change, pull_request, issue, production, request)
+    if pull_request.merge_commit is None:
+        return MoveTo(Stage.DECLINED, ("пул-реквест відхилено",))
+    return _merged(change, pull_request, issue, production, request)
+
+
+def _open(
+    change: Change,
+    pull_request: PullRequest,
+    issue: Issue | None,
+    production: Production,
+    request: ApprovalRequest | None,
+) -> RunCheck | MoveTo:
+    subject = Subject(
+        issue=issue.key if issue else None,
+        commit=pull_request.head,
+        main=pull_request.main,
+        base=production.base,
+        is_emergency=issue is not None and issue.is_emergency,
+    )
+    check = change.check
+    if check is None or check.subject != subject:
+        return RunCheck(subject)
+    if production.now - check.checked_at >= CHECK_LASTS:
+        approval = issue.approval if issue else None
+        return RunCheck(subject, spent_approval=approval.entry if approval else None)
+    return _approve(check, pull_request, issue, request)
 
 
 def _approve(
@@ -201,7 +231,11 @@ def _approve(
 
 
 def _merged(
-    change: Change, pull_request: PullRequest, issue: Issue | None, request: ApprovalRequest | None
+    change: Change,
+    pull_request: PullRequest,
+    issue: Issue | None,
+    production: Production,
+    request: ApprovalRequest | None,
 ) -> Step:
     """Only what the desk itself has let through goes on. Whoever may merge past a required build
     may do so, but the rules do not reach the bank that way."""
@@ -210,6 +244,8 @@ def _merged(
     if check is None or not let_through or check.subject.commit != pull_request.head:
         why = "злито в обхід перевірки чи погодження, потрібен новий пул-реквест"
         return MoveTo(Stage.ABORTED, (why,))
+    if production.now - check.checked_at >= _AND_AT_THE_MERGE:
+        return MoveTo(Stage.ABORTED, ("прогноз застарів, потрібен новий пул-реквест",))
     approvals, missing = approvals_of(check, pull_request, issue, request)
     if missing:
         return MoveTo(Stage.ABORTED, ("погодження відкликано до злиття", *missing), approvals)
@@ -245,7 +281,8 @@ def _officer(
     """A move to the approved status counts when it answers the request about this check."""
     if check.policy is None or issue is None or issue.approval is None or request is None:
         return None
-    if request.subject != check.subject or issue.approval.entry <= request.entry:
+    asked = max(request.entry, check.spent_approval or 0)
+    if request.subject != check.subject or issue.approval.entry <= asked:
         return None
     login = issue.approval.login
     allowed = check.policy.risk_officers - pull_request.authors
