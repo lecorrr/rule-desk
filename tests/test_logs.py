@@ -52,6 +52,7 @@ def test_libraries_do_not_log_every_request(capsys: pytest.CaptureFixture[str]) 
     logs.set_up("DEBUG", "text")
     logging.getLogger("httpx").info("GET https://jira.example")
     logging.getLogger("uvicorn.error").info("Started server process")
+    logging.getLogger("uvicorn.error").warning("Exceeded concurrency limit.")
     logging.getLogger("ruledesk").debug("shown")
     logged = capsys.readouterr().err.splitlines()
     assert len(logged) == 1

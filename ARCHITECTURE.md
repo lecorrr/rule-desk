@@ -212,7 +212,7 @@ Trust ends where data comes in: from the repository (rules, lists, cases, policy
 | Somebody merges past the check | Bitbucket requires two builds of the desk. Whoever can switch that off can merge, but the desk makes no release of it | `core/test_flow.py` |
 | Somebody commits as somebody else | `rule-desk setup` turns on Bitbucket's hook that refuses it. Who pushed counts as an author too | `contract/test_bitbucket.py`, on the fake |
 | A stranger sends webhooks | HMAC over the body, compared in constant time; at most 1 MB and 10 s. A webhook can only make the desk look | `test_serving.py` |
-| Somebody holds many connections open | The desk takes 100 and sends the others away, and works without webhooks too. The port speaks plain HTTP and belongs behind a reverse proxy with TLS | `test_serving.py` |
+| Somebody holds many connections open | The desk takes 100 and sends the others away, closes one that says nothing for 10 s, and never holds more than 200, because it needs its file descriptors for the database. It works without webhooks too. The port speaks plain HTTP and belongs behind a reverse proxy with TLS | `test_serving.py` |
 | A rule file that ruins the parser | Only text, lists and mappings: no tags, anchors or aliases, 12 levels at most, 2 million characters at most | `core/test_reading.py` |
 | An issue or a comment with the desk's own mark, so that an incident is never opened | Only what the desk's own account has written counts | `contract/test_jira.py`, `contract/test_bitbucket.py` |
 | An approved pull request that is redirected to another branch before the merge | Only a merge into the main branch becomes a release | `desk/test_before_the_merge.py` |

@@ -116,6 +116,40 @@ def test_more_connections_than_it_can_hold_are_sent_away(receiver: Receiver) -> 
     assert receiver.wakes == 1
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        b"",
+        b"POST /webhooks/jira HTTP/1.1\r\nHost: x\r\n",
+        # one that got its answer, and then begins another one
+        b"GET /nothing HTTP/1.1\r\nHost: x\r\n\r\nPOST /webhooks/jira HTTP/1.1\r\n",
+    ],
+)
+def test_a_connection_that_sends_no_request_is_closed(
+    receiver: Receiver, monkeypatch: pytest.MonkeyPatch, said: bytes
+) -> None:
+    monkeypatch.setattr("ruledesk.serving._LONGEST_SILENCE_SECONDS", 0.05)
+    address = receiver.client.base_url
+    with socket.create_connection((address.host, address.port or 80), timeout=5) as silent:
+        silent.sendall(said)
+        while silent.recv(1_000):
+            pass
+
+
+def test_connections_are_not_held_without_a_limit(receiver: Receiver) -> None:
+    """The desk needs its file descriptors for the database and the products too."""
+    address = receiver.client.base_url
+    with ExitStack() as held:
+        for _ in range(200):
+            held.enter_context(
+                socket.create_connection((address.host, address.port or 80), timeout=5)
+            )
+        one_more = held.enter_context(
+            socket.create_connection((address.host, address.port or 80), timeout=5)
+        )
+        assert one_more.recv(1) == b"", "it was closed at once"
+
+
 def test_no_other_address_answers(receiver: Receiver) -> None:
     assert receiver.client.get("/webhooks/bitbucket").status_code == 405
     assert receiver.post("/webhooks/confluence", BODY, **signed(BODY)) == 404

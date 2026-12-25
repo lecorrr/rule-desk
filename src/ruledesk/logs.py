@@ -34,5 +34,11 @@ def set_up(level: str, style: Literal["json", "text"]) -> None:
             logging.Formatter("%(asctime)s %(levelname)-7s %(threadName)s: %(message)s")
         )
     logging.basicConfig(level=level, handlers=[handler], force=True)
-    for talkative in ("httpx", "httpcore", "uvicorn"):  # every request, at INFO
-        logging.getLogger(talkative).setLevel(max(logging.WARNING, logging.getLogger().level))
+    # Every request, at INFO. Uvicorn also warns of each one that it refuses, and whoever sends many
+    # of those would push everything else out of the log.
+    for talkative, least in (
+        ("httpx", logging.WARNING),
+        ("httpcore", logging.WARNING),
+        ("uvicorn", logging.ERROR),
+    ):
+        logging.getLogger(talkative).setLevel(max(least, logging.getLogger().level))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import signal
 import socket
@@ -16,11 +17,13 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from uvicorn.protocols.http.h11_impl import H11Protocol, RequestResponseCycle
 
 log = logging.getLogger(__name__)
 
 _LAST_ANSWERS_SECONDS = 5
 _MOST_CONNECTIONS = 100
+_LONGEST_SILENCE_SECONDS = 10.0
 
 
 class Address(NamedTuple):
@@ -59,6 +62,31 @@ def stop_on_signal() -> threading.Event:
     return stop
 
 
+class _Connection(H11Protocol):
+    """Uvicorn looks at its limit when a request has come. A connection that never sends one would
+    stay open, and the program needs its file descriptors for the database too."""
+
+    def connection_made(self, transport: asyncio.Transport) -> None:  # type: ignore[override]  # as in uvicorn
+        super().connection_made(transport)
+        if len(self.connections) > 2 * _MOST_CONNECTIONS:
+            transport.abort()
+        else:
+            self._look_again()
+
+    def _look_again(self) -> None:
+        self.loop.call_later(_LONGEST_SILENCE_SECONDS, self._close_if_silent, self.cycle)
+
+    def _close_if_silent(self, last_request: RequestResponseCycle | None) -> None:
+        if self.transport.is_closing():
+            return
+        # What a request does for so long is up to the app.
+        is_silent = last_request is None or last_request.response_complete
+        if self.cycle is last_request and is_silent:
+            self.timeout_keep_alive_handler()
+        else:
+            self._look_again()
+
+
 class HttpServer:
     """An app that answers for as long as the `with` block lasts."""
 
@@ -68,11 +96,13 @@ class HttpServer:
         self.address = Address(*self._socket.getsockname()[:2])
         config = uvicorn.Config(
             app,
+            http=_Connection,
             lifespan="off",
             log_config=None,
             access_log=False,
             server_header=False,
             limit_concurrency=_MOST_CONNECTIONS,
+            backlog=_MOST_CONNECTIONS,  # so many are accepted before anything looks at one
             timeout_graceful_shutdown=_LAST_ANSWERS_SECONDS,
         )
         self._server = uvicorn.Server(config)
