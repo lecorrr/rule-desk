@@ -177,17 +177,52 @@ class Ceiling:
 
 
 def ceiling(rules: RuleSet) -> Ceiling:
+    caps = _caps(rules).values()
+    return Ceiling(
+        _highest([0, *(cap.payment for cap in caps)]),
+        _highest([0, *(cap.client_day for cap in caps)]),
+    )
+
+
+def _caps(rules: RuleSet) -> dict[str, Ceiling]:
+    """The most that each posting rule alone lets through."""
     dead = {rule.rule_id for rule in dead_rules(rules)}
-    live = [(rule.action, conditions_of(rule.when)) for rule in rules.rules if rule.id not in dead]
-    payments: list[int | None] = [0]
-    days: list[int | None] = [0]
-    for index, (action, conds) in enumerate(live):
-        if action is not Action.POST:
+    caps: dict[str, Ceiling] = {}
+    stops: list[Conds] = []
+    for rule in rules.rules:
+        if rule.id in dead:
             continue
-        stops = [other for earlier, other in live[:index] if earlier is not Action.POST]
-        payments.append(_cap(conds, stops, rules.lists, ("amount", "today.total")))
-        days.append(_cap(conds, stops, rules.lists, ("today.total",)))
-    return Ceiling(_highest(payments), _highest(days))
+        conds = conditions_of(rule.when)
+        if rule.action is Action.POST:
+            caps[rule.id] = Ceiling(
+                payment=_cap(conds, stops, rules.lists, ("amount", "today.total")),
+                client_day=_cap(conds, stops, rules.lists, ("today.total",)),
+            )
+        else:
+            stops.append(conds)
+    return caps
+
+
+@dataclass(frozen=True, slots=True)
+class RaisedDay:
+    """A rule that lets more through for one client in one day than it did before."""
+
+    rule: str
+    """Its title."""
+    most: int | None
+
+
+def raised_day(before: RuleSet, after: RuleSet) -> RaisedDay | None:
+    """The one that lets the most through. A ceiling over all rules would not show it as long as any
+    of them has no daily limit, and one to the treasury seldom has."""
+    earlier = _caps(before)
+    titles = {rule.id: rule.title for rule in after.rules}
+    raised = [
+        RaisedDay(titles[rule_id], cap.client_day)
+        for rule_id, cap in _caps(after).items()
+        if is_higher(cap.client_day, earlier[rule_id].client_day if rule_id in earlier else 0)
+    ]
+    return max(raised, key=lambda one: (one.most is None, one.most or 0), default=None)
 
 
 _LIMITS = {

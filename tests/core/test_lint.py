@@ -5,7 +5,16 @@ from hypothesis import given
 from samples import CASES, POSTED, RULE_SETS, condition_names, rule, rule_set, tax_ids
 
 from ruledesk.core.deciding import Case, Decider, Posted
-from ruledesk.core.lint import FOLLOWS, Ceiling, DeadRule, ceiling, dead_rules, is_higher
+from ruledesk.core.lint import (
+    FOLLOWS,
+    Ceiling,
+    DeadRule,
+    RaisedDay,
+    ceiling,
+    dead_rules,
+    is_higher,
+    raised_day,
+)
 from ruledesk.core.model import Action, RuleSet
 
 LISTS = {
@@ -183,6 +192,64 @@ def test_the_most_that_can_pass_without_a_person(
     rules: list[dict[str, Any]], expected: Ceiling
 ) -> None:
     assert ceiling(rule_set(*rules, lists=LISTS)) == expected
+
+
+TREASURY = rule("treasury", payee={"in_list": "treasury"})
+"""Has no daily limit, before and after, so the ceiling of all rules never has one either."""
+
+
+def day_limit(amount: str) -> dict[str, Any]:
+    return rule("day", "review", today={"total_over": amount})
+
+
+def small(**when: Any) -> dict[str, Any]:
+    return rule("small", amount={"at_most": "1.00"}, **when)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ([day_limit("9.00"), small()], [day_limit("9.00"), small()], None),
+        ([day_limit("9.00"), small()], [day_limit("8.00"), small()], None),
+        (
+            [day_limit("9.00"), small()],
+            [small(), day_limit("9.00")],
+            RaisedDay("Правило small", None),
+        ),
+        (
+            [day_limit("9.00"), small()],
+            [day_limit("9.01"), small()],
+            RaisedDay("Правило small", 901),
+        ),
+        ([small(today={"total_at_most": "9.00"})], [small()], RaisedDay("Правило small", None)),
+        ([small()], [small(today={"total_at_most": "9.00"})], None),
+        ([small()], [rule("small", "review", amount={"at_most": "1.00"})], None),
+        # a new rule lets something through where nothing went through before
+        ([], [small(today={"total_at_most": "9.00"})], RaisedDay("Правило small", 900)),
+        (
+            [],
+            [
+                small(today={"total_at_most": "9.00"}),
+                rule("other", today={"total_at_most": "7.00"}, channel=["web"]),
+            ],
+            RaisedDay("Правило small", 900),
+        ),
+        (
+            [],
+            [
+                small(today={"total_at_most": "9.00"}),
+                rule("other", channel=["web"]),
+            ],
+            RaisedDay("Правило other", None),
+        ),
+    ],
+)
+def test_the_rule_that_lets_more_through_for_one_client_in_a_day(
+    before: list[Any], after: list[Any], expected: RaisedDay | None
+) -> None:
+    lists = {"treasury": tax_ids("99000001")}
+    old, new = (rule_set(TREASURY, *rules, lists=lists) for rules in (before, after))
+    assert raised_day(old, new) == expected
 
 
 def test_no_limit_is_higher_than_any() -> None:

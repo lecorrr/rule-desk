@@ -78,8 +78,9 @@ What people read is in Ukrainian: pages, comments, commands. Code and documents 
    of them. Then the desk decides the last 30 days twice: with the rules of that time, where every decision
    has to come out as it did, and with the new ones. The report shows the difference.
 3. **A policy says who has to approve.** Always a second engineer. A risk officer too, when many decisions
-   change, when a larger payment could pass without a person, or in an emergency. Nobody approves a change
-   of their own, and the policy that counts is the one on the main branch.
+   change, when a larger payment or more for one client in a day could pass without a person, or in an
+   emergency. Nobody approves a change of their own, and the policy that counts is the one on the main
+   branch.
 4. **The merge is the last thing that people do.** Test gets the rules first and has to decide real documents
    exactly as the replay does. Production gets them when a window is open and nothing is frozen.
 5. **The desk watches.** More loosened decisions than in the worst such hours of the forecast, plus a

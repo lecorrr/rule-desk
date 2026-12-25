@@ -8,7 +8,7 @@ from ruledesk.core import messages
 from ruledesk.core.change import Check, Subject
 from ruledesk.core.flow import issue_key
 from ruledesk.core.inspecting import Inspection, inspect
-from ruledesk.core.lint import ceiling
+from ruledesk.core.lint import RaisedDay, ceiling, raised_day
 from ruledesk.core.model import KYIV, RuleSet
 from ruledesk.core.policy import POLICY_CHANGES, Impact, Policy
 from ruledesk.core.reading import Problem
@@ -40,6 +40,7 @@ class Checker:
                         after=ceiling(found.rules),
                         policy_changes=found.policy_changes,
                         is_emergency=subject.is_emergency,
+                        raised_day=_raised_day(before, found.rules, found.policy),
                         days=self._days_of_a_young_bank(first, last),
                     )
         return Check(
@@ -83,6 +84,13 @@ def _whole_days(now: datetime, policy: Policy) -> tuple[date, date]:
     """Today is not over, so the last whole day is yesterday."""
     yesterday = now.astimezone(KYIV).date() - timedelta(days=1)
     return yesterday - timedelta(days=policy.replay.days - 1), yesterday
+
+
+def _raised_day(before: RuleSet, after: RuleSet, policy: Policy) -> RaisedDay | None:
+    """Only where the policy asks for it, so that other records stay as the version before wrote
+    them."""
+    asked = policy.high_impact.client_day_without_person is not None
+    return raised_day(before, after) if asked else None
 
 
 def _remarks(found: Inspection, base: str) -> tuple[Problem, ...]:

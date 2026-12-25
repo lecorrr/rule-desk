@@ -6,7 +6,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from samples import POLICY, POLICY_TEXT
 
-from ruledesk.core.lint import Ceiling
+from ruledesk.core.lint import Ceiling, RaisedDay
 from ruledesk.core.model import Action, Decision
 from ruledesk.core.policy import Impact, Policy, percent
 from ruledesk.core.reading import UnreadableError, read_model
@@ -59,6 +59,12 @@ def test_people_are_the_same_however_their_logins_are_typed() -> None:
             None,
         ),
         (impact(before=Ceiling(None, None), after=Ceiling(None, None)), None),
+        (impact(raised_day=RaisedDay("Малі", 1_000_000)), None),
+        (impact(raised_day=RaisedDay("Малі", 1_000_001)), "до 10 000.01 грн на день, межа 10 000"),
+        (
+            impact(raised_day=RaisedDay("Малі", None)),
+            "«Малі» один клієнт зможе провести без людини",
+        ),
         (impact(policy_changes=True), "policy.yaml"),
         (impact(is_emergency=True), "поза вікном"),
     ],
@@ -144,11 +150,11 @@ def test_a_freeze_without_an_end_never_opens() -> None:
 @pytest.mark.parametrize(
     ("old", "new", "message"),
     [
-        ("first: 2026-12-28", "first: 2027-12-28", "policy.yaml:12: freezes.1: first має бути"),
+        ("first: 2026-12-28", "first: 2027-12-28", "policy.yaml:13: freezes.1: first має бути"),
         ("changed_percent: 1.5", "changed_percent: nan", "policy.yaml:5: high_impact.changed_perc"),
         ("[n.shevchuk]", "[]", "policy.yaml:2: risk_officers: треба щонайменше 1"),
-        ("2026-12-28", "28.12.2026", "policy.yaml:12: freezes.1.first: дату пишіть так"),
-        ("minutes: 120", "minutes: 0", "policy.yaml:14: watch.minutes: має бути не менше 1"),
+        ("2026-12-28", "28.12.2026", "policy.yaml:13: freezes.1.first: дату пишіть так"),
+        ("minutes: 120", "minutes: 0", "policy.yaml:15: watch.minutes: має бути не менше 1"),
     ],
 )
 def test_a_mistake_in_the_policy_is_named(old: str, new: str, message: str) -> None:

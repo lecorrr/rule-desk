@@ -10,6 +10,7 @@ from world import AUTHOR, DESK, OFFICER, REVIEWER
 
 from lab.fakes.jira import APPROVED, NEW, STATUSES, WAITING
 from ruledesk.core.change import Approval, Role, Stage
+from ruledesk.core.reading import read_rules
 
 HIGH = "20 000.00"
 """The policy lets a second engineer alone allow payments up to 10 000.00."""
@@ -395,3 +396,26 @@ def test_a_young_bank_is_judged_by_the_days_it_has(
     (reason,) = check.why_high
     assert "1 500.00 грн на день" in reason.replace("\u00a0", " ")
     assert "за 3 дн." in str(harness.confluence.pages)
+
+
+def test_the_daily_limit_of_a_client_needs_the_risk_officer(harness: Harness) -> None:
+    """Nobody came near the limit, so the forecast sees no difference."""
+    policy = repository()["policy.yaml"].replace(
+        "high_impact:\n", "high_impact:\n  client_day_without_person: 50 000.00\n"
+    )
+    now = repository()["rules.yaml"]
+    limit = "amount: {at_most: 1 000.00}"
+    assert limit in now
+    limited = now.replace(limit, f"{limit}\n      today: {{total_at_most: 40 000.00}}")
+    with_limit = read_rules({"rules.yaml": limited})
+    harness.production.roll_out(1_000, with_limit, rules().digest, "з лімітом")
+    harness.commit_to_main({"policy.yaml": policy, "rules.yaml": limited})
+    number = harness.propose(dict(harness.bitbucket.files_at("main")) | {"rules.yaml": now})
+    harness.run()
+    check = harness.change(number).check
+    assert check is not None
+    assert check.impact is not None
+    assert check.impact.forecast.changed.count == 0
+    (reason,) = check.why_high
+    assert "провести без людини скільки завгодно на день" in reason
+    assert "погодження ризик-офіцера в Jira" in harness.change(number).waiting_for

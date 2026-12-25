@@ -73,6 +73,7 @@ high_impact:
   changed_percent: 1.5
   newly_posted_per_day: 1 000.00
   payment_without_person: 500 000.00
+  client_day_without_person: 10 000.00
 windows:
   - {days: [mon, tue, wed, thu], hours: 10:00-16:00}
   - {days: [fri], hours: 10:00-12:00}

@@ -12,7 +12,7 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, Field, model_validator
 
-from ruledesk.core.lint import Ceiling, is_higher
+from ruledesk.core.lint import Ceiling, RaisedDay, is_higher
 from ruledesk.core.model import (
     KYIV,
     WEEKDAYS,
@@ -33,6 +33,11 @@ _FAR = timedelta(days=366)
 
 Login = Annotated[str, Field(min_length=1, max_length=100), AfterValidator(str.casefold)]
 Logins = Annotated[frozenset[Login], Field(min_length=1)]
+
+
+def _is_none(value: object) -> bool:
+    """A record without what is new here can be read by the version before."""
+    return value is None
 
 
 class Window(Strict):
@@ -66,6 +71,8 @@ class HighImpact(Strict):
     changed_percent: Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
     newly_posted_per_day: Kopiykas
     payment_without_person: Kopiykas
+    client_day_without_person: Kopiykas | None = Field(default=None, exclude_if=_is_none)
+    """What a rule may post for one client in one day. None: the policy does not ask."""
 
 
 class TestPolicy(Strict):
@@ -132,7 +139,19 @@ class Policy(Strict):
                 f"одним платежем без людини зможе пройти {most}, "
                 f"межа {money(limits.payment_without_person)}"
             )
-        return tuple(reasons)
+        return (*reasons, *self._why_a_day_is_high(impact.raised_day))
+
+    def _why_a_day_is_high(self, raised: RaisedDay | None) -> tuple[str, ...]:
+        """One payment can be small, and a client can send any number of them. The last month does
+        not show it when nobody came near the limit that is taken away."""
+        limit = self.high_impact.client_day_without_person
+        if raised is None or limit is None or not is_higher(raised.most, limit):
+            return ()
+        most = "скільки завгодно" if raised.most is None else f"до {money(raised.most)}"
+        return (
+            f"за правилом «{raised.rule}» один клієнт зможе провести без людини {most} на день, "
+            f"межа {money(limit)}",
+        )
 
     # --- time
 
@@ -167,8 +186,9 @@ class Impact(Strict):
     after: Ceiling
     policy_changes: bool = False
     is_emergency: bool = False
-    days: Annotated[int, Field(ge=1)] | None = Field(default=None, exclude_if=lambda d: d is None)
+    days: Annotated[int, Field(ge=1)] | None = Field(default=None, exclude_if=_is_none)
     """The days of the forecast, where the bank has less history than the policy replays."""
+    raised_day: RaisedDay | None = Field(default=None, exclude_if=_is_none)
 
 
 def percent(part: int, whole: int) -> float:
