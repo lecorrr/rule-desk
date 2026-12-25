@@ -161,6 +161,14 @@ def test_all_conditions_of_a_rule_have_to_hold() -> None:
         ("invoice", "Payment by INVOICE 15", True),
         ("пдв", "у т.ч. ПДВ 20%", True),
         ("1.25", "1725", False),  # a dot is a dot
+        # what nobody sees divides no word, and is no letter of one
+        ("крипт", "За кр\u200bипто", True),  # a space without width
+        ("крипт", "За кр\u00adипто", True),  # a soft hyphen, as text processors leave them
+        ("крипт", "За кри\u0301пто", True),  # a stress mark
+        ("крипт", "За кр\u3164ипто", True),  # a letter that is blank
+        ("крипт", "За кр\x08ипто", True),
+        ("йод", "За и\u200b\u0306од", True),  # й in two parts, held apart
+        ("крипт", "За кр\u2028ипто", False),  # a new line is seen
     ],
 )
 def test_terms_are_found_the_way_people_type(term: str, purpose: str, expected: bool) -> None:
