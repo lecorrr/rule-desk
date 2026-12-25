@@ -1,6 +1,6 @@
 import pytest
 
-from ruledesk.core.text import documents, of_documents
+from ruledesk.core.text import documents, of_documents, one_line
 
 
 @pytest.mark.parametrize(
@@ -23,3 +23,8 @@ from ruledesk.core.text import documents, of_documents
 def test_a_count_and_its_noun_agree(count: int, nominative: str, genitive: str) -> None:
     assert documents(count) == nominative
     assert of_documents(count) == genitive
+
+
+@pytest.mark.parametrize("line_end", ["\n", "\r\n", "\v", "\x85", "\u2028", "\u2029", "\n\n"])
+def test_text_from_outside_starts_no_lines(line_end: str) -> None:
+    assert one_line(f"a{line_end}b") == "a b"
