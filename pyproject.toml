@@ -102,6 +102,7 @@ name = "Each layer uses only those below it"
 type = "layers"
 layers = [
     "lab",
+    "ruledesk.adapters",
     "ruledesk.core",
     "ruledesk.errors",
 ]
