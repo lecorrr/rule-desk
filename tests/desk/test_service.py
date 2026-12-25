@@ -9,14 +9,20 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 import pytest
+from harness import Harness, new_harness, rules
+from samples import repository
 
-from ruledesk.desk import loops
+from ruledesk.core.change import Stage
+from ruledesk.desk import loops, service
 from ruledesk.desk.loops import Loop, for_each
+from ruledesk.desk.service import Desk
 from ruledesk.ports import StaleChangeError, UnavailableError
 
 
 @pytest.fixture(autouse=True)
 def _impatient(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service, "_STANDBY_SECONDS", 0.01)
+    monkeypatch.setattr(service, "_LOCK_CHECK_SECONDS", 0.01)
     monkeypatch.setattr(loops, "_RETRY_SECONDS", 0.01)
     monkeypatch.setattr(loops, "_PAUSE_SECONDS", 0)
 
@@ -154,3 +160,128 @@ def test_a_run_that_failed_is_tried_again_soon(error: Exception) -> None:
 
     with running(Loop("test", run_once, poll_seconds=3600)):
         wait_until(lambda: len(runs) == 3, "the third try")
+
+
+# --- the whole desk
+
+
+@contextmanager
+def at_work(desk: Desk) -> Iterator[Callable[[], BaseException | None]]:
+    """Runs the desk like the program does. Gives a way to ask what it died of."""
+    stop, died = threading.Event(), []
+
+    def work() -> None:
+        try:
+            desk.run(stop)
+        except Exception as error:  # noqa: BLE001 - the test wants to see what it was
+            died.append(error)
+
+    thread = threading.Thread(target=work)
+    thread.start()
+    try:
+        yield lambda: died[0] if died else None
+    finally:
+        stop.set()
+        thread.join(10)
+        assert not thread.is_alive()
+
+
+def test_a_change_goes_its_whole_way_while_the_desk_runs() -> None:
+    """Nobody calls the loops here. Something wakes the desk, as a webhook does, and the loops wake
+    each other."""
+    harness = new_harness()
+
+    def reaches(stage: Stage) -> None:
+        harness.desk.wake()
+        wait_until(lambda: _stage(harness, number) is stage, stage)
+
+    with at_work(harness.desk):
+        number = harness.propose(repository("2 000.00"))
+        reaches(Stage.APPROVAL)
+        harness.approve(number)
+        reaches(Stage.APPROVED)
+        wait_until(lambda: set(harness.builds(number).values()) == {"SUCCESSFUL"}, "both builds")
+        harness.merge(number)
+        reaches(Stage.TEST)
+        wait_until(lambda: len(harness.test.switches()) == 2, "the rollout on test")
+        harness.documents(harness.test)
+        reaches(Stage.WATCH)
+        harness.documents(harness.production, 50_000, 50_000, 50_000)
+        harness.clock.forward(minutes=61)
+        reaches(Stage.DONE)
+        wait_until(lambda: harness.issue(number).status == "Завершено", "Jira")
+        assert harness.desk.problems() == []
+
+
+def _stage(harness: Harness, number: int) -> Stage | None:
+    change = harness.registry.change(number)
+    return change.stage if change else None
+
+
+def test_a_second_desk_stands_by_until_the_first_is_gone() -> None:
+    harness = new_harness()
+    first = harness.desk
+    harness.start_desk()
+    second = harness.desk
+    with at_work(second):
+        with at_work(first):
+            wait_until(lambda: service.ACTIVE._value.get() == 1, "an active desk")
+            time.sleep(0.05)
+            assert [first._is_active, second._is_active].count(True) == 1
+        wait_until(lambda: second._is_active, "the second desk")
+    assert not second._is_active
+
+
+def test_a_desk_that_lost_its_lock_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another one may be at work already."""
+    harness = new_harness()
+
+    def lost() -> None:
+        raise ConnectionError("the session was killed")
+
+    with at_work(harness.desk) as death:
+        wait_until(lambda: harness.desk._is_active, "an active desk")
+        assert death() is None
+        monkeypatch.setattr(harness.registry, "check", lost)
+        wait_until(lambda: death() is not None, "the end of the desk")
+        assert isinstance(death(), ConnectionError)
+    assert not [t for t in threading.enumerate() if t.name in ("review", "deploy", "notify")]
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_a_loop_that_died_takes_the_desk_with_it() -> None:
+    """Two loops of three look healthy from the outside. The supervisor has to start it again."""
+    harness = new_harness()
+    harness.faults.kill_after = 1
+    with at_work(harness.desk) as death:
+        harness.propose(repository("2 000.00"))
+        harness.desk.wake()
+        wait_until(lambda: death() is not None, "the end of the desk")
+        assert "stopped working" in str(death())
+
+
+def test_rules_that_came_past_the_desk_make_the_health_check_fail() -> None:
+    harness = new_harness()
+    with at_work(harness.desk):
+        wait_until(lambda: harness.desk._is_active, "an active desk")
+        assert harness.desk.problems() == []
+        in_force = harness.production.in_force()
+        assert in_force is not None
+        harness.production.roll_out(99, rules("900 000.00"), in_force.digest, "хтось уночі")
+        harness.desk.wake()
+        wait_until(lambda: harness.desk.problems() != [], "a problem")
+        assert "came past the desk" in harness.desk.problems()[0]
+
+
+def test_a_loop_that_keeps_failing_makes_the_health_check_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = new_harness()
+    with harness.down("Bitbucket"), at_work(harness.desk):
+        wait_until(lambda: harness.desk._is_active, "an active desk")
+        assert harness.desk.problems() == []
+        later = time.monotonic() + 1000
+        monkeypatch.setattr(loops, "monotonic", lambda: later)
+        found = harness.desk.problems()
+        assert any(problem.startswith("review has had no success for") for problem in found)
+    assert harness.desk.problems() == [], "a desk that stands by is well"
