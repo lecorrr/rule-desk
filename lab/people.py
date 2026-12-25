@@ -59,6 +59,35 @@ class Person:
         for client in (self._jira, self._confluence, self._bitbucket, self._uploads):
             client.close()
 
+    # --- Jira
+
+    def open_issue(self, title: str, text: str = "", labels: tuple[str, ...] = ()) -> str:
+        fields = {
+            "project": {"key": self._workspace.project},
+            "issuetype": {"name": self._workspace.issue_type},
+            "summary": title,
+            "description": text,
+            "labels": list(labels),
+        }
+        return str(self._jira.call("POST", "/rest/api/2/issue", {"fields": fields})["key"])
+
+    def label(self, issue: str, *labels: str) -> None:
+        self._jira.call("PUT", f"/rest/api/2/issue/{issue}", {"fields": {"labels": list(labels)}})
+
+    def approve_issue(self, issue: str) -> None:
+        self.move_issue(issue, self._workspace.approved_status)
+
+    def move_issue(self, issue: str, status: str) -> None:
+        where = f"/rest/api/2/issue/{issue}/transitions"
+        ways = {way["to"]["name"]: way["id"] for way in self._jira.get(where)["transitions"]}
+        if status not in ways:
+            raise LookupError(f"{issue} cannot move to «{status}», only to {sorted(ways)}")
+        self._jira.call("POST", where, {"transition": {"id": ways[status]}})
+
+    def status_of(self, issue: str) -> str:
+        found = self._jira.get(f"/rest/api/2/issue/{issue}", fields="status")
+        return str(found["fields"]["status"]["name"])
+
     # --- Bitbucket
 
     def propose(self, title: str, branch: str, files: Mapping[str, str]) -> int:

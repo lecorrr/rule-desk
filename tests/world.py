@@ -15,7 +15,9 @@ from lab.fakes.repository import MAIN
 from lab.fakes.web import InProcessTransport
 from lab.people import Person, Site, Workspace
 from ruledesk.adapters.bitbucket import Bitbucket
+from ruledesk.adapters.jira import Jira, Project
 from ruledesk.adapters.rest import Rest
+from ruledesk.core.change import Stage
 
 DESK, AUTHOR, REVIEWER, OFFICER = "rule-desk", "i.bondar", "O.Koval", "n.shevchuk"
 ADMIN = "admin"
@@ -47,6 +49,16 @@ class World:
     @property
     def bitbucket(self) -> Bitbucket:
         return Bitbucket(self.rest("Bitbucket"), *self.workspace.repository, main_branch="main")
+
+    @property
+    def jira(self) -> Jira:
+        statuses = {
+            Stage.APPROVAL: self.workspace.waiting_status,
+            Stage.APPROVED: self.workspace.approved_status,
+        }
+        incident = self.workspace.incident_type
+        project = Project(self.workspace.project, statuses, "emergency", incident)
+        return Jira(self.rest("Jira"), project)
 
     def close(self) -> None:
         for close in self._closers:

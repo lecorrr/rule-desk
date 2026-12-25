@@ -142,6 +142,7 @@ name = "Nothing about one outside system is known to the adapter of another"
 type = "independence"
 modules = [
     "ruledesk.adapters.bitbucket",
+    "ruledesk.adapters.jira",
     "ruledesk.adapters.environment",
     "ruledesk.adapters.registry",
 ]

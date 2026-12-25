@@ -10,13 +10,68 @@ import httpx
 import pytest
 
 from ruledesk.adapters.bitbucket import _COMMITS_KEPT, Bitbucket
+from ruledesk.adapters.jira import Jira, Project
 from ruledesk.adapters.rest import Rest
+from ruledesk.core.change import Stage
 from ruledesk.ports import RejectedError
+
+APPROVED = {"id": "3", "name": "Погоджено"}
+STATUSES = {Stage.APPROVAL: "Чекає погодження", Stage.APPROVED: "Погоджено"}
 
 
 def rest(answer: Callable[[httpx.Request], Any]) -> Rest:
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=answer(request)))
     return Rest("It", "https://it.example", "secret", transport)
+
+
+def jira(answer: Callable[[httpx.Request], Any]) -> Jira:
+    return Jira(rest(answer), Project("RULE", STATUSES, "emergency", "Інцидент"))
+
+
+def move(number: int, who: str | None = None, to: str = "3") -> dict[str, Any]:
+    author = {} if who is None else {"author": {"name": who}}
+    return {"id": str(number), "items": [{"field": "status", "to": to}], **author}
+
+
+def issue(*histories: dict[str, Any], total: int | None = None) -> dict[str, Any]:
+    return {
+        "key": "RULE-1",
+        "fields": {"status": APPROVED, "labels": []},
+        "changelog": {"total": len(histories) if total is None else total, "histories": histories},
+    }
+
+
+@pytest.mark.parametrize(
+    ("found", "who"),
+    [
+        (issue(move(7, "N.Shevchuk")), "n.shevchuk"),
+        (issue(move(9, "N.Shevchuk"), move(7, "i.bondar")), "n.shevchuk"),
+        (issue(), None),  # it was created or imported with this status
+        (issue(move(7)), None),  # whoever did it is gone from Jira
+        (issue(move(9), move(7, "N.Shevchuk")), None),
+        (issue(move(7, "N.Shevchuk", to="2")), None),  # the issue is not where its history ends
+    ],
+)
+def test_an_approval_has_a_name_behind_it(found: dict[str, Any], who: str | None) -> None:
+    read = jira(lambda _: found).issue("RULE-1")
+    assert read is not None
+    assert (read.approval.login if read.approval else None) == who
+
+
+def test_half_a_history_is_not_believed() -> None:
+    with pytest.raises(RejectedError, match="RULE-1: got only a part of its history"):
+        jira(lambda _: issue(move(7, "N.Shevchuk"), total=150)).issue("RULE-1")
+
+
+def test_a_workflow_without_a_way_is_named() -> None:
+    def answer(request: httpx.Request) -> Any:
+        assert request.method == "GET", "nothing was moved"
+        if request.url.path.endswith("/transitions"):
+            return {"transitions": [{"id": "11", "to": {"name": "Відхилено"}}]}
+        return {"fields": {"status": {"name": "Нова"}}}
+
+    with pytest.raises(RejectedError, match="no way from «Нова» to «Чекає погодження»"):
+        jira(answer).move("RULE-1", Stage.APPROVAL)
 
 
 def bitbucket(answer: Callable[[httpx.Request], Any]) -> Bitbucket:
