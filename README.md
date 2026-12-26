@@ -113,8 +113,8 @@ docker compose exec desk rule-desk status
 
 ## What was measured
 
-On a laptop with 24 threads, with everything in containers on it. A star marks what was measured on a smaller
-machine, with four processors and 16 GB.
+On a desktop with 24 threads and 30 GB, with everything in containers on it. A star marks what was measured on
+a smaller machine, with four processors and 16 GB.
 
 | Question | Result |
 |---|---|

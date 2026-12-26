@@ -15,7 +15,7 @@
 |---|---|
 | Changes of the rules | a few in a week, a handful under way at the same time |
 | Documents | 6,000 on a working day in the lab, and 130,000 in the month that a forecast replays |
-| An engine | takes up to 200 documents of one client at a time, and looks for work every half second. 13,000 documents a second on a laptop |
+| An engine | takes up to 200 documents of one client at a time, and looks for work every half second. 13,000 documents a second on a desktop |
 | The desk | looks at everything once a minute, at once when a webhook wakes it, and every 5 s while a release is on trial or on watch |
 | A forecast | About 4 s from the push to the report |
 | The products may be away | for as long as they like: the desk asks again after 10 s, and then less and less often, down to every 10 min |
